@@ -209,17 +209,28 @@ async function requireToken(env, request) {
   return s;
 }
 
-async function logFee(env, description, pages) {
+/* Personal data is keyed to the PACER account that owns it —
+   watchlist:<user>, deadlines:<user>, fees:<user>:<quarter> — so
+   one account's dashboard never shows another's. The un-keyed
+   legacy keys (from the single-user first build) are migrated on
+   first read and left in place as a fallback. */
+async function logFee(env, username, description, pages) {
   const now = new Date();
-  const key = 'fees:' + quarterKey(now);
+  const key = 'fees:' + username + ':' + quarterKey(now);
   const log = JSON.parse((await env.WATCHLIST.get(key)) || '[]');
   log.push({ ts: now.toISOString(), description, pages, amount: +(pages * pageRate(now)).toFixed(2) });
   await env.WATCHLIST.put(key, JSON.stringify(log));
 }
 
-async function feeSummary(env) {
+async function feeSummary(env, username) {
   const now = new Date();
-  const log = JSON.parse((await env.WATCHLIST.get('fees:' + quarterKey(now))) || '[]');
+  const key = 'fees:' + username + ':' + quarterKey(now);
+  let raw = await env.WATCHLIST.get(key);
+  if (raw === null) {
+    const legacy = await env.WATCHLIST.get('fees:' + quarterKey(now));
+    if (legacy !== null) { await env.WATCHLIST.put(key, legacy); raw = legacy; }
+  }
+  const log = JSON.parse(raw || '[]');
   const used = log.reduce((sum, e) => sum + e.amount, 0);
   return {
     quarter: quarterLabel(now),
@@ -234,6 +245,17 @@ async function getList(env, key) {
 }
 async function putList(env, key, list) {
   await env.WATCHLIST.put(key, JSON.stringify(list));
+}
+async function getUserList(env, base, username) {
+  const keyed = base + ':' + username;
+  const raw = await env.WATCHLIST.get(keyed);
+  if (raw !== null) return JSON.parse(raw);
+  const legacy = await env.WATCHLIST.get(base);
+  if (legacy !== null) { await env.WATCHLIST.put(keyed, legacy); return JSON.parse(legacy); }
+  return [];
+}
+async function putUserList(env, base, username, list) {
+  await env.WATCHLIST.put(base + ':' + username, JSON.stringify(list));
 }
 
 /* A cheap fingerprint of the fields an attorney would notice
@@ -317,7 +339,7 @@ async function handleSearch(env, request) {
         JSON.stringify({ token: session.token, username: session.username, createdAt: session.createdAt }),
         { expirationTtl: SESSION_TTL_SECONDS });
     }
-    await logFee(env, (kind === 'party' ? 'Party search — ' : 'Case search — ') + query, pages);
+    await logFee(env, session.username, (kind === 'party' ? 'Party search — ' : 'Case search — ') + query, pages);
     return json(request, { results, pagesBilled: pages });
   } catch (e) {
     await env.WATCHLIST.put('lastSearchError',
@@ -327,14 +349,16 @@ async function handleSearch(env, request) {
 }
 
 async function handleWatchlistGet(env, request) {
-  return json(request, { cases: await getList(env, 'watchlist') });
+  const s = await getSession(env, request);
+  return json(request, { cases: await getUserList(env, 'watchlist', s.username) });
 }
 
 async function handleWatchlistPost(env, request) {
+  const s = await getSession(env, request);
   const entry = await request.json().catch(() => ({}));
   if (!entry.caseNumber) return json(request, { error: 'Case number is required' }, 400);
   if (!entry.title) entry.title = entry.caseNumber;
-  const list = await getList(env, 'watchlist');
+  const list = await getUserList(env, 'watchlist', s.username);
   const existing = list.find(c => c.caseNumber === entry.caseNumber && c.court === entry.court);
   if (!existing) {
     list.push({
@@ -342,44 +366,47 @@ async function handleWatchlistPost(env, request) {
       judge: entry.judge || '', status: entry.status || 'Open',
       changed: false, lastLook: null, fingerprint: null, keyDate: entry.keyDate || '',
     });
-    await putList(env, 'watchlist', list);
+    await putUserList(env, 'watchlist', s.username, list);
   }
   return json(request, { ok: true, cases: list });
 }
 
 async function handleWatchlistRemove(env, request) {
+  const s = await getSession(env, request);
   const { court, caseNumber } = await request.json().catch(() => ({}));
   if (!caseNumber) return json(request, { error: 'Case number is required' }, 400);
-  const list = await getList(env, 'watchlist');
+  const list = await getUserList(env, 'watchlist', s.username);
   const kept = list.filter(c => !(c.caseNumber === caseNumber && c.court === (court || c.court)));
-  await putList(env, 'watchlist', kept);
+  await putUserList(env, 'watchlist', s.username, kept);
   return json(request, { ok: true, cases: kept });
 }
 
 async function handleWatchlistSeen(env, request) {
+  const s = await getSession(env, request);
   const { caseNumber, court } = await request.json().catch(() => ({}));
-  const list = await getList(env, 'watchlist');
+  const list = await getUserList(env, 'watchlist', s.username);
   for (const c of list) {
     if (c.caseNumber === caseNumber && c.court === court) {
       c.changed = false;
       c.lastLook = new Date().toISOString().slice(0, 10);
     }
   }
-  await putList(env, 'watchlist', list);
+  await putUserList(env, 'watchlist', s.username, list);
   return json(request, { ok: true, cases: list });
 }
 
 async function handleDeadlines(env, request) {
+  const s = await getSession(env, request);
   if (request.method === 'POST') {
     const entry = await request.json().catch(() => ({}));
     if (!entry.date || !entry.label) return json(request, { error: 'Date and label are required' }, 400);
-    const list = await getList(env, 'deadlines');
+    const list = await getUserList(env, 'deadlines', s.username);
     list.push({ date: entry.date, label: entry.label });
     list.sort((a, b) => a.date.localeCompare(b.date));
-    await putList(env, 'deadlines', list);
+    await putUserList(env, 'deadlines', s.username, list);
     return json(request, { ok: true, deadlines: await withFlags(list) });
   }
-  return json(request, { deadlines: await withFlags(await getList(env, 'deadlines')) });
+  return json(request, { deadlines: await withFlags(await getUserList(env, 'deadlines', s.username)) });
 }
 
 function withFlags(list) {
@@ -419,7 +446,7 @@ async function checkWatchedCases(env) {
   }
   const sessionRec = JSON.parse(raw);
   let token = sessionRec.token;
-  const list = await getList(env, 'watchlist');
+  const list = await getUserList(env, 'watchlist', sessionRec.username);
   for (const c of list) {
     try {
       const { results, pages, refreshedToken } = await pclFind(token, 'case', buildCaseCriteria(c.caseNumber));
@@ -429,7 +456,7 @@ async function checkWatchedCases(env) {
         await env.WATCHLIST.put('session:' + sessionId, JSON.stringify(sessionRec),
           { expirationTtl: SESSION_TTL_SECONDS });
       }
-      await logFee(env, 'Scheduled re-check — ' + c.caseNumber, pages);
+      await logFee(env, sessionRec.username, 'Scheduled re-check — ' + c.caseNumber, pages);
       status.checked++;
       const match = results.find(r => r.caseNumber === c.caseNumber) || results[0];
       if (match) {
@@ -447,7 +474,7 @@ async function checkWatchedCases(env) {
       status.note = 'Check failed for ' + c.caseNumber + ': ' + e.message;
     }
   }
-  await putList(env, 'watchlist', list);
+  await putUserList(env, 'watchlist', sessionRec.username, list);
   await env.WATCHLIST.put('cronStatus', JSON.stringify(status));
 }
 
@@ -476,7 +503,7 @@ export default {
         case '/api/me':       return await handleMe(env, request);
         case '/api/logout':   return await handleLogout(env, request);
         case '/api/search':   return await handleSearch(env, request);
-        case '/api/fees':     return json(request, await feeSummary(env));
+        case '/api/fees':     { const s = await getSession(env, request); return json(request, await feeSummary(env, s.username)); }
         case '/api/opinions': return await handleOpinions(env, request);
         case '/api/deadlines':return await handleDeadlines(env, request);
         case '/api/watchlist':
