@@ -51,8 +51,10 @@
   label{display:block;font-size:.82rem;color:var(--base01);margin:.55rem 0 .2rem;
     font-family:Helvetica,Arial,sans-serif}
   input[type=checkbox]{width:auto;padding:0;border:none;vertical-align:-2px;margin-right:.35rem}
-  input,select{width:100%;padding:.5rem .6rem;border:1px solid var(--base1);border-radius:4px;
+  input,select,textarea{width:100%;padding:.5rem .6rem;border:1px solid var(--base1);border-radius:4px;
     background:#fff;font-size:.95rem;color:var(--base02)}
+  textarea{font-family:inherit;line-height:1.45}
+  .hit{color:var(--red);font-weight:bold}
   button{margin-top:.8rem;background:var(--blue);color:#fff;border:0;border-radius:4px;
     padding:.55rem 1.1rem;font-size:.95rem;cursor:pointer}
   button:hover{background:var(--cyan)}
@@ -215,6 +217,22 @@
       electronic service has earned none since December 2016. A day ends at midnight in the
       court’s time zone (Rule 6(a)(4)). Days the clerk’s office is inaccessible are not counted
       here — check the court’s own schedule.</p>
+  </section>
+
+  <!-- Rule 5.2 pre-flight check -->
+  <section class="panel wide" id="redactPanel">
+    <h2>Redaction pre-flight <span class="sub">Rule 5.2 — checked in your browser, nothing is sent anywhere</span></h2>
+    <label for="redactText">Paste the text of a filing</label>
+    <textarea id="redactText" rows="8" placeholder="Paste the motion, brief, or exhibit text here…"></textarea>
+    <button type="button" id="redactCheck">Check for Rule 5.2 material</button>
+    <div id="redactResults" style="margin-top:.7rem"></div>
+    <p class="note">Federal Rule of Civil Procedure 5.2(a) permits only: the last four digits
+      of a Social Security or taxpayer-identification number; the year of an individual’s
+      birth; a minor’s initials; and the last four digits of a financial-account number.
+      Anything beyond that must be redacted before filing. This screen runs entirely on this
+      page — the text never leaves your browser — and it is a screen, not a guarantee: read
+      every hit in context before you file, and remember it cannot flag a minor’s name that
+      the text never calls a minor.</p>
   </section>
 
   <!-- (c) Watchlist -->
@@ -466,7 +484,7 @@ function renderEcfBar() {
     ['Reports', ecf + 'cgi-bin/DisplayMenu.pl?ReportsMenu', ''],
     ['Utilities', ecf + 'cgi-bin/DisplayMenu.pl?UtilitiesMenu', ''],
     ['Court website', courtSite(court), 'alt'],
-    ['Manage PACER account', 'https://pacer.uscourts.gov/', 'alt'],
+    ['Manage PACER account', 'https://pacer.psc.uscourts.gov/pscof/manage/maint.jsf', 'alt'],
   ];
   document.getElementById('ecfButtons').innerHTML =
     btns.map(b => '<a class="btn ' + b[2] + '" target="_blank" rel="noopener" href="' + b[1] + '">' + b[0] + '</a>').join(' ');
@@ -534,6 +552,64 @@ async function refreshSession() {
     document.getElementById('feeHeadroom').textContent = '';
   }
 }
+
+/* ---------------- Rule 5.2 pre-flight check ----------------
+   Client-side only: the pasted text is scanned in the browser and
+   never sent anywhere. A heuristic screen for the Rule 5.2(a)
+   categories — every hit needs a human read in context, and a
+   clean result is not a guarantee. */
+function scan52(text) {
+  const hits = [];
+  const each = (re, fn) => { let m; while ((m = re.exec(text)) !== null) { fn(m); if (!m[0]) re.lastIndex++; } };
+  const overlaps = (s, e) => hits.some(h => s < h.end && e > h.start);
+  const push = (category, s, e, advice) => { if (!overlaps(s, e)) hits.push({ category, start: s, end: e, advice }); };
+
+  /* Social Security numbers, dashed or spaced (123-45-6789). */
+  each(/\b\d{3}[- ]\d{2}[- ]\d{4}\b/g, m => push('Social Security number', m.index, m.index + m[0].length,
+    'Rule 5.2 allows the last four digits only — redact the rest.'));
+  /* Taxpayer-identification numbers in EIN form (12-3456789). */
+  each(/\b\d{2}-\d{7}\b/g, m => push('Taxpayer-identification number', m.index, m.index + m[0].length,
+    'Rule 5.2 allows the last four digits only — redact the rest.'));
+  /* Dates of birth — a date stated in a birth context. */
+  each(/\b(?:date of birth|d\.?o\.?b\.?|born(?: on)?)\b[:\s]*((?:\d{1,2}[\/\-.]){2}\d{2,4}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s*\d{4}|\d{4}-\d{2}-\d{2})/gi,
+    m => { const s = m.index + m[0].indexOf(m[1]); push('Date of birth', s, s + m[1].length,
+      'Rule 5.2 allows the birth year only — redact the month and day.'); });
+  /* Long digit runs — possible bank/financial account or routing
+     numbers. Runs a specific pattern already claimed are skipped. */
+  each(/\b\d[\d ]{6,}\d\b/g, m => push('Possible financial-account number', m.index, m.index + m[0].length,
+    'If this is an account or routing number, Rule 5.2 allows the last four digits only.'));
+  /* Minors — the word itself, and stated ages under 18. A name the
+     text never ties to minority will not be caught; see the note. */
+  each(/\bminors?\b/gi, m => push('Possible minor', m.index, m.index + m[0].length,
+    'A minor is identified by initials only — check any name near this mention.'));
+  each(/\b(?:age|aged)\s+\d{1,2}\b|\b\d{1,2}[- ]years?[- ]old\b/gi, m => {
+    const n = parseInt(m[0].replace(/\D/g, ''), 10);
+    if (Number.isFinite(n) && n < 18) push('Possible minor (stated age)', m.index, m.index + m[0].length,
+      'A minor is identified by initials only — check any name near this mention.');
+  });
+  hits.sort((a, b) => a.start - b.start);
+  return hits;
+}
+function render52() {
+  const text = document.getElementById('redactText').value;
+  const box = document.getElementById('redactResults');
+  if (!text.trim()) { box.innerHTML = '<p class="empty">Paste a filing’s text above, then run the check.</p>'; return; }
+  const hits = scan52(text);
+  if (!hits.length) {
+    box.innerHTML = '<p class="msg ok">No Rule 5.2 material found by this screen. It is a screen, not a guarantee — give the filing one read yourself before filing.</p>';
+    return;
+  }
+  const excerpt = h => {
+    const a = Math.max(0, h.start - 40), b = Math.min(text.length, h.end + 40);
+    return (a > 0 ? '…' : '') + esc(text.slice(a, h.start).replace(/\s+/g, ' ')) +
+      '<span class="hit">' + esc(text.slice(h.start, h.end)) + '</span>' +
+      esc(text.slice(h.end, b).replace(/\s+/g, ' ')) + (b < text.length ? '…' : '');
+  };
+  box.innerHTML = '<p class="msg err">' + hits.length + (hits.length === 1 ? ' item' : ' items') + ' to review before filing:</p>' +
+    '<table><tr><th>Category</th><th>Found in context</th><th>Rule 5.2</th></tr>' +
+    hits.map(h => `<tr><td>${esc(h.category)}</td><td>${excerpt(h)}</td><td>${esc(h.advice)}</td></tr>`).join('') + '</table>';
+}
+document.getElementById('redactCheck').addEventListener('click', render52);
 
 /* ---------------- deadline calculator ---------------- */
 /* CALC-LOGIC-START */
