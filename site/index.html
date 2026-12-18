@@ -283,6 +283,23 @@
       <div class="msg" id="opinionMsg"></div>
     </form>
   </section>
+
+  <!-- (g) Filing log -->
+  <section class="panel wide" id="filingPanel">
+    <h2>Filing log <span class="sub">what you filed, where, and when</span></h2>
+    <div id="filingList"></div>
+    <form id="filingForm" style="margin-top:.7rem">
+      <div class="formgrid-calc">
+        <div><label for="fDate">Date filed</label><input id="fDate" type="date"></div>
+        <div><label for="fCourt">Court</label><input id="fCourt" placeholder="TXWD"></div>
+        <div><label for="fCase">Case number</label><input id="fCase" placeholder="5:26-cv-01861" required></div>
+      </div>
+      <div><label for="fTitle">Document title</label><input id="fTitle" placeholder="Motion to dismiss" required></div>
+      <div><label for="fNotes">Notes</label><input id="fNotes" placeholder="CM/ECF confirmation, who was served, …"></div>
+      <button type="submit">Add to log</button>
+      <div class="msg" id="filingMsg"></div>
+    </form>
+  </section>
 </main>
 
 <footer>Pacemaker is a personal dashboard. It reads PACER through the judiciary’s official
@@ -322,6 +339,9 @@ const demoData = {
   ],
   deadlines: [
     { date: '2028-07-17', label: 'Ortega v. Millennium Funding — settlement-enforcement jurisdiction ends', within30: false },
+  ],
+  filinglog: [
+    { date: '2026-12-15', court: 'TXWD', caseNumber: '5:26-cv-01861', title: 'Joint stipulation of dismissal', notes: 'Sample entry (demo mode)' },
   ],
   opinions: [
     { date: '2026-12-07', title: 'Clark v. Chuy’s Opco, Inc.', cite: '5:26-cv-01820, TXWD',
@@ -392,6 +412,19 @@ function renderWatchlist(rows) {
     if (DEMO) { rows.splice(+b.dataset.unwatch, 1); renderWatchlist(rows); return; }
     await api('/api/watchlist/remove', { method: 'POST', body: JSON.stringify({ court: c.court, caseNumber: c.caseNumber }) });
     loadWatchlist();
+  }));
+}
+
+function renderFilingLog(rows) {
+  document.getElementById('filingList').innerHTML = rows && rows.length
+    ? '<table><tr><th>Date</th><th>Court</th><th>Case</th><th>Document</th><th>Notes</th><th></th></tr>' +
+      rows.map((e, i) => `<tr><td>${esc(e.date)}</td><td>${esc(e.court)}</td><td>${esc(e.caseNumber)}</td><td>${esc(e.title)}</td><td>${esc(e.notes)}</td><td><button class="ghost" data-filing-remove="${i}">Remove</button></td></tr>`).join('') + '</table>'
+    : '<p class="empty">Nothing logged yet. Add your first filing below.</p>';
+  document.querySelectorAll('[data-filing-remove]').forEach(b => b.addEventListener('click', async () => {
+    const entry = rows[+b.dataset.filingRemove];
+    if (DEMO) { rows.splice(+b.dataset.filingRemove, 1); renderFilingLog(rows); return; }
+    await api('/api/filinglog/remove', { method: 'POST', body: JSON.stringify(entry) });
+    loadFilingLog();
   }));
 }
 
@@ -522,9 +555,10 @@ async function loadFees()      { renderFees(DEMO ? demoData.fees : await api('/a
 async function loadWatchlist() { lastCases = DEMO ? demoData.watchlist : (await api('/api/watchlist')).cases; renderWatchlist(lastCases); renderAttention(); }
 async function loadDeadlines() { lastDeadlines = DEMO ? demoData.deadlines : (await api('/api/deadlines')).deadlines; renderDeadlines(lastDeadlines); renderAttention(); }
 async function loadOpinions()  { renderOpinions(DEMO ? demoData.opinions : (await api('/api/opinions')).opinions); }
+async function loadFilingLog() { renderFilingLog(DEMO ? demoData.filinglog : (await api('/api/filinglog')).entries); }
 
 async function loadAll() {
-  for (const fn of [loadFees, loadWatchlist, loadDeadlines, loadOpinions]) {
+  for (const fn of [loadFees, loadWatchlist, loadDeadlines, loadOpinions, loadFilingLog]) {
     try { await fn(); } catch (e) { /* panel stays empty until sign-in */ }
   }
 }
@@ -548,6 +582,7 @@ async function refreshSession() {
     document.getElementById('watchList').innerHTML = '<p class="empty">Sign in to see your watched cases.</p>';
     document.getElementById('deadlineList').innerHTML = '<p class="empty">Sign in to see your deadlines.</p>';
     document.getElementById('opinionList').innerHTML = '<p class="empty">Sign in to see the opinions stream.</p>';
+    document.getElementById('filingList').innerHTML = '<p class="empty">Sign in to see your filing log.</p>';
     document.getElementById('feeLog').innerHTML = '<p class="empty">Sign in to see your charges.</p>';
     document.getElementById('feeHeadroom').textContent = '';
   }
@@ -732,6 +767,31 @@ document.getElementById('calcForm').addEventListener('submit', e => {
       msg.textContent = 'Added to your deadlines.'; loadDeadlines();
     } catch (err) { msg.textContent = 'Sign in to save deadlines.'; }
   });
+});
+
+document.getElementById('fDate').value = new Date().toLocaleDateString('en-CA');
+document.getElementById('filingForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = document.getElementById('filingMsg');
+  const entry = {
+    date: document.getElementById('fDate').value,
+    court: document.getElementById('fCourt').value.trim().toUpperCase(),
+    caseNumber: document.getElementById('fCase').value.trim(),
+    title: document.getElementById('fTitle').value.trim(),
+    notes: document.getElementById('fNotes').value.trim(),
+  };
+  if (!entry.caseNumber || !entry.title) return;
+  if (DEMO) {
+    demoData.filinglog.unshift(entry); renderFilingLog(demoData.filinglog);
+    msg.textContent = 'Added.'; e.target.reset();
+    document.getElementById('fDate').value = new Date().toLocaleDateString('en-CA'); return;
+  }
+  try {
+    await api('/api/filinglog', { method: 'POST', body: JSON.stringify(entry) });
+    msg.textContent = 'Added to your filing log.'; e.target.reset();
+    document.getElementById('fDate').value = new Date().toLocaleDateString('en-CA');
+    loadFilingLog();
+  } catch (err) { msg.textContent = 'Sign in to use the filing log.'; }
 });
 
 document.getElementById('opinionForm').addEventListener('submit', async e => {

@@ -171,6 +171,7 @@ async function pclFind(token, kind, criteria) {
      latestSession       -> session id of the most recent login
      watchlist:<user>    -> [ { court, caseNumber, title, ... } ]
      deadlines:<user>    -> [ { date, label } ]
+     filinglog:<user>    -> [ { date, court, caseNumber, title, notes } ]
      opinions:<user>     -> [ { date, title, cite, judge, summary, url } ]
      fees:<user>:<YYYY-Qn> -> [ { ts, description, pages, amount } ]
      cronStatus          -> { lastRun, checked, changed, note }
@@ -422,6 +423,36 @@ async function handleDeadlines(env, request) {
   return json(request, { deadlines: await withFlags(await getUserList(env, 'deadlines', s.username)) });
 }
 
+async function handleFilingLog(env, request) {
+  const s = await getSession(env, request);
+  if (request.method === 'POST') {
+    const entry = await request.json().catch(() => ({}));
+    if (!entry.caseNumber || !entry.title) return json(request, { error: 'Case number and document title are required' }, 400);
+    const list = await getUserList(env, 'filinglog', s.username);
+    list.unshift({
+      date: entry.date || new Date().toISOString().slice(0, 10),
+      court: entry.court || '', caseNumber: entry.caseNumber,
+      title: entry.title, notes: entry.notes || '',
+    });
+    const kept = list.slice(0, 200);
+    await putUserList(env, 'filinglog', s.username, kept);
+    return json(request, { ok: true, entries: kept });
+  }
+  return json(request, { entries: await getUserList(env, 'filinglog', s.username) });
+}
+
+async function handleFilingLogRemove(env, request) {
+  const s = await getSession(env, request);
+  const target = await request.json().catch(() => ({}));
+  if (!target.caseNumber || !target.title) return json(request, { error: 'Case number and document title are required' }, 400);
+  const list = await getUserList(env, 'filinglog', s.username);
+  const idx = list.findIndex(e => e.date === target.date && e.court === target.court &&
+    e.caseNumber === target.caseNumber && e.title === target.title);
+  if (idx >= 0) list.splice(idx, 1);
+  await putUserList(env, 'filinglog', s.username, list);
+  return json(request, { ok: true, entries: list });
+}
+
 function withFlags(list) {
   const now = Date.now();
   const in30 = 30 * 24 * 60 * 60 * 1000;
@@ -582,6 +613,8 @@ export default {
         case '/api/fees':     { const s = await getSession(env, request); return json(request, await feeSummary(env, s.username)); }
         case '/api/opinions': return await handleOpinions(env, request);
         case '/api/deadlines':return await handleDeadlines(env, request);
+        case '/api/filinglog': return await handleFilingLog(env, request);
+        case '/api/filinglog/remove': return await handleFilingLogRemove(env, request);
         case '/api/watchlist':
           return request.method === 'POST' ? await handleWatchlistPost(env, request)
                                            : await handleWatchlistGet(env, request);
