@@ -91,25 +91,26 @@ async function pacerAuthenticate({ username, password, otp }) {
 }
 
 function buildCaseCriteria(query) {
-  // Case-number search. A case number looks like 5:26-cv-01861:
-  // office/division : year - type - sequence.
-  const m = String(query).trim().match(/^(?:(\d+):)?(\d{2})-([a-z]+)-(\d+)$/i);
-  if (m) {
-    return {
-      caseNumberFull: String(query).trim(),
-      caseYear: parseInt(m[2], 10),
-      caseType: m[3].toLowerCase(),
-      caseNumber: parseInt(m[4], 10),
-    };
+  // Per the PCL API guide (Oct 2026), a case-number search sends
+  // caseNumberFull alone, in a format such as o:yy-tp-nnnnn
+  // (5:26-cv-01861). Do not add the component fields: caseType is
+  // List[String] and caseYear/caseNumber are Strings there, and
+  // sending them as a bare string/integers makes PCL reject the
+  // whole request with HTTP 400 (seen on the first cron run,
+  // 2026-12-18).
+  const q = String(query).trim();
+  if (/^(?:\d+:)?\d{2,4}[- ]?[a-z]{1,3}[- ]?\d+$/i.test(q) || /^\d{2,4}-\d+$/.test(q)) {
+    return { caseNumberFull: q };
   }
-  return { caseTitle: String(query).trim() };
+  return { caseTitle: q };
 }
 
 function buildPartyCriteria(query) {
   const parts = String(query).trim().split(/\s+/);
   const criteria = { lastName: parts[0] };
   if (parts.length > 1) criteria.firstName = parts.slice(1).join(' ');
-  criteria.partyName = String(query).trim();
+  // No partyName field exists in the guide's party-search schema;
+  // lastName/firstName are the whole name criteria.
   return criteria;
 }
 
@@ -154,9 +155,13 @@ async function pclFind(token, kind, criteria) {
   const results = normalizePclResults(data);
   /* PCL bills per page of results (54/page), and bills even when
      nothing matches, so a search always costs at least one page. */
-  const total = typeof data.totalElements === 'number' ? data.totalElements
-    : (typeof data.totalPages === 'number' ? data.totalPages * PCL_PAGE_SIZE : results.length);
-  const pages = Math.max(1, Math.ceil(total / PCL_PAGE_SIZE));
+  // The guide's envelope carries receipt.billablePages and
+  // pageInfo.totalElements; there is no top-level totalElements.
+  const billable = data.receipt && parseInt(data.receipt.billablePages, 10);
+  const total = data.pageInfo && typeof data.pageInfo.totalElements === 'number'
+    ? data.pageInfo.totalElements : results.length;
+  const pages = Number.isFinite(billable) && billable > 0
+    ? billable : Math.max(1, Math.ceil(total / PCL_PAGE_SIZE));
   return { results, pages, refreshedToken };
 }
 
