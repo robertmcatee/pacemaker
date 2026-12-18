@@ -132,11 +132,11 @@
         </select></label>
       <span id="ecfButtons"></span>
     </div>
-    <p class="note">CM/ECF brings you in at its front door — it will not carry a deeper link
-      through its login. Pick the menu there: Civil to file, Query for a case, Reports for
-      docket sheets and written opinions, Utilities for your account and billing. The case
-      buttons in the watchlist open that case’s own court and copy its number, so one paste
-      finishes the trip.</p>
+    <p class="note">Each button aims at its own CM/ECF menu: Civil to file, Query for a
+      case, Reports for docket sheets and written opinions, Utilities for your account and
+      billing. If CM/ECF asks you to sign in first, it carries you on to that menu
+      afterward. The case buttons in the watchlist open that case’s own court and copy its
+      number, so one paste finishes the trip.</p>
   </section>
 
   <!-- (e) Fee meter -->
@@ -447,8 +447,11 @@ function renderEcfBar() {
   const court = document.getElementById('homeCourt').value;
   const ecf = ecfUrl(court);
   const btns = [
-    ['File — Civil', ecf, ''], ['Query', ecf, ''], ['Reports', ecf, ''],
-    ['Utilities', ecf, ''], ['Court website', courtSite(court), 'alt'],
+    ['File — Civil', ecf + 'cgi-bin/DisplayMenu.pl?CivilMenu', ''],
+    ['Query', ecf + 'cgi-bin/iquery.pl', ''],
+    ['Reports', ecf + 'cgi-bin/DisplayMenu.pl?ReportsMenu', ''],
+    ['Utilities', ecf + 'cgi-bin/DisplayMenu.pl?UtilitiesMenu', ''],
+    ['Court website', courtSite(court), 'alt'],
     ['Manage PACER account', 'https://pacer.uscourts.gov/', 'alt'],
   ];
   document.getElementById('ecfButtons').innerHTML =
