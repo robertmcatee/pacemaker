@@ -285,9 +285,21 @@ document.getElementById('loginForm').addEventListener('submit', async e => {
   if (DEMO) { msg.className = 'msg ok'; msg.textContent = 'Demo mode: sign-in simulated. Panels below show sample data.'; return; }
   try {
     const body = { username: username.value, password: password.value, otp: otp.value || undefined };
-    await api('/api/login', { method: 'POST', body: JSON.stringify(body) });
-    msg.className = 'msg ok'; msg.textContent = 'Signed in. Your PACER session is held by the worker.';
+    const start = await api('/api/login', { method: 'POST', body: JSON.stringify(body) });
     password.value = ''; otp.value = '';
+    /* PACER's login service can take a minute to answer. The worker
+       runs the exchange in the background; poll for the result. */
+    msg.textContent = 'Signing in… PACER’s login service is slow — this can take up to a minute. Keep this page open.';
+    const deadline = Date.now() + 180000;
+    let done = false;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 3000));
+      const st = await api('/api/login/status?job=' + encodeURIComponent(start.jobId));
+      if (st.status === 'done') { done = true; break; }
+      if (st.status === 'error') throw new Error(st.error);
+    }
+    if (!done) throw new Error('PACER did not answer within 3 minutes — try again');
+    msg.className = 'msg ok'; msg.textContent = 'Signed in. Your PACER session is held by the worker.';
     loadAll();
   } catch (err) { msg.className = 'msg err'; msg.textContent = 'Sign-in failed: ' + err.message; }
 });

@@ -85,7 +85,8 @@ async function pacerAuthenticate({ username, password, otp }) {
   if (!res.ok) throw new Error('PACER login rejected (HTTP ' + res.status + ')');
   const data = await res.json().catch(() => ({}));
   const token = data.nextGenCSO || data.token;
-  if (!token) throw new Error('PACER login returned no session token');
+  if (!token) throw new Error(data.errorDescription ? ('PACER: ' + data.errorDescription)
+                                                     : 'PACER login returned no session token');
   return token;
 }
 
@@ -236,22 +237,46 @@ function caseFingerprint(normalized) {
 
 /* ---------------- route handlers ---------------- */
 
-async function handleLogin(env, request) {
+/* Login runs as a background job: PACER's auth service can take
+   20+ seconds to answer, which outlasts a phone browser's patience
+   for a single request. POST /api/login starts the exchange and
+   returns a job id at once; the page polls /api/login/status until
+   the job lands, and the status response carries the session cookie. */
+async function handleLogin(env, request, ctx) {
   const { username, password, otp } = await request.json().catch(() => ({}));
   if (!username || !password) return json(request, { error: 'Username and password are required' }, 400);
-  let token;
-  try {
-    token = await pacerAuthenticate({ username, password, otp });
-  } catch (e) {
-    return json(request, { error: e.message }, 401);
+  const jobId = crypto.randomUUID();
+  await env.WATCHLIST.put('loginjob:' + jobId, JSON.stringify({ status: 'pending', ts: Date.now() }),
+    { expirationTtl: 600 });
+  ctx.waitUntil((async () => {
+    try {
+      const token = await pacerAuthenticate({ username, password, otp });
+      // Password is dropped here — only the token is stored.
+      const id = crypto.randomUUID();
+      await env.WATCHLIST.put('session:' + id, JSON.stringify({ token, username, createdAt: Date.now() }),
+        { expirationTtl: SESSION_TTL_SECONDS });
+      await env.WATCHLIST.put('latestSession', id, { expirationTtl: SESSION_TTL_SECONDS });
+      await env.WATCHLIST.put('loginjob:' + jobId, JSON.stringify({ status: 'done', sessionId: id, username }),
+        { expirationTtl: 600 });
+    } catch (e) {
+      await env.WATCHLIST.put('loginjob:' + jobId, JSON.stringify({ status: 'error', error: e.message }),
+        { expirationTtl: 600 });
+    }
+  })());
+  return json(request, { ok: true, pending: true, jobId }, 202);
+}
+
+async function handleLoginStatus(env, request) {
+  const jobId = new URL(request.url).searchParams.get('job');
+  if (!jobId) return json(request, { error: 'Missing job id' }, 400);
+  const job = JSON.parse((await env.WATCHLIST.get('loginjob:' + jobId)) || 'null');
+  if (!job) return json(request, { status: 'error', error: 'Login job expired — sign in again' });
+  if (job.status === 'done') {
+    const cookie = SESSION_COOKIE + '=' + job.sessionId + '; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=' + SESSION_TTL_SECONDS;
+    return json(request, { status: 'done', username: job.username }, 200, { 'Set-Cookie': cookie });
   }
-  // Password is dropped here — only the token is stored.
-  const id = crypto.randomUUID();
-  await env.WATCHLIST.put('session:' + id, JSON.stringify({ token, username, createdAt: Date.now() }),
-    { expirationTtl: SESSION_TTL_SECONDS });
-  await env.WATCHLIST.put('latestSession', id, { expirationTtl: SESSION_TTL_SECONDS });
-  const cookie = SESSION_COOKIE + '=' + id + '; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=' + SESSION_TTL_SECONDS;
-  return json(request, { ok: true, username }, 200, { 'Set-Cookie': cookie });
+  if (job.status === 'error') return json(request, { status: 'error', error: job.error });
+  return json(request, { status: 'pending' });
 }
 
 async function handleLogout(env, request) {
@@ -389,14 +414,15 @@ async function checkWatchedCases(env) {
 /* ---------------- entry points ---------------- */
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
     const url = new URL(request.url);
     try {
       switch (url.pathname) {
-        case '/api/login':    return await handleLogin(env, request);
+        case '/api/login':    return await handleLogin(env, request, ctx);
+        case '/api/login/status': return await handleLoginStatus(env, request);
         case '/api/logout':   return await handleLogout(env, request);
         case '/api/search':   return await handleSearch(env, request);
         case '/api/fees':     return json(request, await feeSummary(env));
