@@ -240,6 +240,18 @@
   <section class="panel" id="opinionPanel">
     <h2>Written opinions <span class="sub">San Antonio division, civil</span></h2>
     <div id="opinionList"></div>
+    <form id="opinionForm" style="margin-top:.7rem">
+      <div><label for="oTitle">Case name</label><input id="oTitle" placeholder="Clark v. Chuy’s Opco, Inc." required></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:.6rem">
+        <div><label for="oCite">Citation / case number</label><input id="oCite" placeholder="5:26-cv-01820, TXWD"></div>
+        <div><label for="oDate">Date</label><input id="oDate" type="date"></div>
+      </div>
+      <div><label for="oJudge">Judge</label><input id="oJudge" placeholder="Judge Fred Biery"></div>
+      <div><label for="oSummary">What it held</label><input id="oSummary" placeholder="One line on the holding"></div>
+      <div><label for="oUrl">Link (govinfo or the PDF)</label><input id="oUrl" placeholder="https://www.govinfo.gov/…"></div>
+      <button type="submit">Add opinion</button>
+      <div class="msg" id="opinionMsg"></div>
+    </form>
   </section>
 </main>
 
@@ -593,6 +605,28 @@ document.getElementById('calcForm').addEventListener('submit', e => {
       msg.textContent = 'Added to your deadlines.'; loadDeadlines();
     } catch (err) { msg.textContent = 'Sign in to save deadlines.'; }
   });
+});
+
+document.getElementById('opinionForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = document.getElementById('opinionMsg');
+  const entry = {
+    title: document.getElementById('oTitle').value.trim(),
+    cite: document.getElementById('oCite').value.trim(),
+    date: document.getElementById('oDate').value,
+    judge: document.getElementById('oJudge').value.trim(),
+    summary: document.getElementById('oSummary').value.trim(),
+    url: document.getElementById('oUrl').value.trim(),
+  };
+  if (!entry.title) return;
+  if (DEMO) {
+    demoData.opinions.unshift(entry); renderOpinions(demoData.opinions);
+    msg.textContent = 'Added.'; e.target.reset(); return;
+  }
+  try {
+    await api('/api/opinions', { method: 'POST', body: JSON.stringify(entry) });
+    msg.textContent = 'Added to your stream.'; e.target.reset(); loadOpinions();
+  } catch (err) { msg.textContent = 'Sign in to add opinions.'; }
 });
 
 /* ---------------- actions ---------------- */
