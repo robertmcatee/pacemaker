@@ -147,7 +147,7 @@
     <form id="watchForm" class="formgrid-watch">
       <div><label for="wCourt">Court</label><input id="wCourt" placeholder="TXWD" required></div>
       <div><label for="wCase">Case number</label><input id="wCase" placeholder="5:26-cv-01861" required></div>
-      <div><label for="wTitle">Case title</label><input id="wTitle" placeholder="Ortega v. …" required></div>
+      <div><label for="wTitle">Case title (optional — blank looks it up)</label><input id="wTitle" placeholder="Ortega v. …"></div>
       <button type="submit" style="margin-top:0">Watch</button>
     </form>
     <div class="msg" id="watchMsg"></div>
@@ -246,11 +246,18 @@ function renderWatchlist(rows) {
         <td>${esc(c.court)}</td>
         <td>${esc(c.status)}${/closed|terminated/i.test(c.status||'') ? '<span class="badge closed">closed</span>' : ''}</td>
         <td>${esc(c.lastLook || '—')}</td>
-        <td>${c.changed ? `<button class="ghost" data-seen="${i}">Mark seen</button>` : ''}</td></tr>`).join('') + '</table>'
+        <td>${c.changed ? `<button class="ghost" data-seen="${i}">Mark seen</button>` : ''}
+          <button class="ghost" data-unwatch="${i}">Remove</button></td></tr>`).join('') + '</table>'
     : '<p class="empty">No watched cases yet. Add one below, or from a search result.</p>';
   document.querySelectorAll('[data-seen]').forEach(b => b.addEventListener('click', async () => {
     if (DEMO) { rows[+b.dataset.seen].changed = false; renderWatchlist(rows); return; }
     await api('/api/watchlist/seen', { method: 'POST', body: JSON.stringify(rows[+b.dataset.seen]) });
+    loadWatchlist();
+  }));
+  document.querySelectorAll('[data-unwatch]').forEach(b => b.addEventListener('click', async () => {
+    const c = rows[+b.dataset.unwatch];
+    if (DEMO) { rows.splice(+b.dataset.unwatch, 1); renderWatchlist(rows); return; }
+    await api('/api/watchlist/remove', { method: 'POST', body: JSON.stringify({ court: c.court, caseNumber: c.caseNumber }) });
     loadWatchlist();
   }));
 }
@@ -270,11 +277,22 @@ function renderOpinions(rows) {
     : '<p class="empty">No opinions in the stream yet.</p>';
 }
 
+let lastSearchRows = [];
 function renderSearchResults(rows) {
+  lastSearchRows = rows || [];
   document.getElementById('searchResults').innerHTML = rows && rows.length
-    ? '<table><tr><th>Case</th><th>Court</th><th>Filed</th><th>Status</th></tr>' +
-      rows.map(r => `<tr><td><strong>${esc(r.title)}</strong><br>${esc(r.caseNumber)}</td><td>${esc(r.court)}</td><td>${esc(r.filed)}</td><td>${esc(r.status)}</td></tr>`).join('') + '</table>'
+    ? '<table><tr><th>Case</th><th>Court</th><th>Filed</th><th>Status</th><th></th></tr>' +
+      rows.map((r, i) => `<tr><td><strong>${esc(r.title)}</strong><br>${esc(r.caseNumber)}</td><td>${esc(r.court)}</td><td>${esc(r.filed)}</td><td>${esc(r.status)}</td><td><button class="ghost" data-watch="${i}">Watch</button></td></tr>`).join('') + '</table>'
     : '<p class="empty">No matches.</p>';
+  document.querySelectorAll('[data-watch]').forEach(b => b.addEventListener('click', async () => {
+    const r = lastSearchRows[+b.dataset.watch];
+    const entry = { court: (r.court || '').toUpperCase(), caseNumber: r.caseNumber, title: r.title };
+    if (DEMO) { demoData.watchlist.push({ ...entry, status: r.status || 'Open', lastLook: '—', changed: false }); renderWatchlist(demoData.watchlist); b.textContent = 'Watching ✓'; return; }
+    try {
+      await api('/api/watchlist', { method: 'POST', body: JSON.stringify(entry) });
+      b.textContent = 'Watching ✓'; loadWatchlist();
+    } catch (e) { b.textContent = 'Failed'; }
+  }));
 }
 
 /* ---------------- loading ---------------- */
@@ -347,9 +365,21 @@ document.getElementById('searchForm').addEventListener('submit', async e => {
 document.getElementById('watchForm').addEventListener('submit', async e => {
   e.preventDefault();
   const msg = document.getElementById('watchMsg');
-  const entry = { court: wCourt.value.trim(), caseNumber: wCase.value.trim(), title: wTitle.value.trim() };
+  const entry = { court: wCourt.value.trim().toUpperCase(), caseNumber: wCase.value.trim(), title: wTitle.value.trim() };
   try {
-    if (DEMO) { demoData.watchlist.push({ ...entry, status: 'Open', lastLook: '—', changed: false }); renderWatchlist(demoData.watchlist); }
+    if (!DEMO && !entry.title) {
+      /* Just a case number is enough: look the style up in PCL
+         (a normal $0.10 billed search) and fill it in. */
+      msg.className = 'msg'; msg.textContent = 'Looking up the case style in PACER…';
+      try {
+        const found = (await api('/api/search', { method: 'POST', body: JSON.stringify({ type: 'case', query: entry.caseNumber }) })).results || [];
+        const hit = found.find(r => r.caseNumber === entry.caseNumber) || found[0];
+        if (hit) { entry.title = hit.title || entry.title; if (!entry.court) entry.court = (hit.court || '').toUpperCase(); }
+      } catch (lookupErr) { /* fall through — watch it under its number */ }
+      if (!entry.title) entry.title = entry.caseNumber;
+      loadFees();
+    }
+    if (DEMO) { demoData.watchlist.push({ ...entry, title: entry.title || entry.caseNumber, status: 'Open', lastLook: '—', changed: false }); renderWatchlist(demoData.watchlist); }
     else { await api('/api/watchlist', { method: 'POST', body: JSON.stringify(entry) }); loadWatchlist(); }
     msg.className = 'msg ok'; msg.textContent = 'Watching ' + entry.caseNumber + '.';
     e.target.reset();

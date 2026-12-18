@@ -128,7 +128,7 @@ function normalizePclResults(data) {
 
 async function pclFind(token, kind, criteria) {
   const path = kind === 'party' ? '/parties/find' : '/cases/find';
-  const res = await fetch(PCL_BASE + path, {
+  const res = await fetch(PCL_BASE + path + '?page=0', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -137,12 +137,19 @@ async function pclFind(token, kind, criteria) {
     },
     body: JSON.stringify(criteria),
   });
+  /* PCL rotates tokens: a response may carry a fresh token in this
+     header, which then replaces the one we sent. */
+  const refreshedToken = res.headers.get('X-NEXT-GEN-CSO') || null;
   if (res.status === 401 || res.status === 403) {
-    const err = new Error('PACER session expired — sign in again');
+    const detail = (await res.text().catch(() => '')).slice(0, 200);
+    const err = new Error('PACER session expired — sign in again (PCL said: ' + detail + ')');
     err.code = 'SESSION_EXPIRED';
     throw err;
   }
-  if (!res.ok) throw new Error('PCL search failed (HTTP ' + res.status + ')');
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 200);
+    throw new Error('PCL search failed (HTTP ' + res.status + ')' + (detail ? ': ' + detail : ''));
+  }
   const data = await res.json().catch(() => ({}));
   const results = normalizePclResults(data);
   /* PCL bills per page of results (54/page), and bills even when
@@ -150,7 +157,7 @@ async function pclFind(token, kind, criteria) {
   const total = typeof data.totalElements === 'number' ? data.totalElements
     : (typeof data.totalPages === 'number' ? data.totalPages * PCL_PAGE_SIZE : results.length);
   const pages = Math.max(1, Math.ceil(total / PCL_PAGE_SIZE));
-  return { results, pages };
+  return { results, pages, refreshedToken };
 }
 
 /* ============================================================
@@ -303,10 +310,18 @@ async function handleSearch(env, request) {
   const kind = type === 'party' ? 'party' : 'case';
   const criteria = kind === 'party' ? buildPartyCriteria(query) : buildCaseCriteria(query);
   try {
-    const { results, pages } = await pclFind(session.token, kind, criteria);
+    const { results, pages, refreshedToken } = await pclFind(session.token, kind, criteria);
+    if (refreshedToken && refreshedToken !== session.token) {
+      session.token = refreshedToken;
+      await env.WATCHLIST.put('session:' + session.id,
+        JSON.stringify({ token: session.token, username: session.username, createdAt: session.createdAt }),
+        { expirationTtl: SESSION_TTL_SECONDS });
+    }
     await logFee(env, (kind === 'party' ? 'Party search — ' : 'Case search — ') + query, pages);
     return json(request, { results, pagesBilled: pages });
   } catch (e) {
+    await env.WATCHLIST.put('lastSearchError',
+      JSON.stringify({ ts: new Date().toISOString(), kind, query, error: e.message }));
     return json(request, { error: e.message }, e.code === 'SESSION_EXPIRED' ? 401 : 502);
   }
 }
@@ -317,7 +332,8 @@ async function handleWatchlistGet(env, request) {
 
 async function handleWatchlistPost(env, request) {
   const entry = await request.json().catch(() => ({}));
-  if (!entry.caseNumber || !entry.title) return json(request, { error: 'Case number and title are required' }, 400);
+  if (!entry.caseNumber) return json(request, { error: 'Case number is required' }, 400);
+  if (!entry.title) entry.title = entry.caseNumber;
   const list = await getList(env, 'watchlist');
   const existing = list.find(c => c.caseNumber === entry.caseNumber && c.court === entry.court);
   if (!existing) {
@@ -329,6 +345,15 @@ async function handleWatchlistPost(env, request) {
     await putList(env, 'watchlist', list);
   }
   return json(request, { ok: true, cases: list });
+}
+
+async function handleWatchlistRemove(env, request) {
+  const { court, caseNumber } = await request.json().catch(() => ({}));
+  if (!caseNumber) return json(request, { error: 'Case number is required' }, 400);
+  const list = await getList(env, 'watchlist');
+  const kept = list.filter(c => !(c.caseNumber === caseNumber && c.court === (court || c.court)));
+  await putList(env, 'watchlist', kept);
+  return json(request, { ok: true, cases: kept });
 }
 
 async function handleWatchlistSeen(env, request) {
@@ -392,11 +417,18 @@ async function checkWatchedCases(env) {
     await env.WATCHLIST.put('cronStatus', JSON.stringify(status));
     return;
   }
-  const { token } = JSON.parse(raw);
+  const sessionRec = JSON.parse(raw);
+  let token = sessionRec.token;
   const list = await getList(env, 'watchlist');
   for (const c of list) {
     try {
-      const { results, pages } = await pclFind(token, 'case', buildCaseCriteria(c.caseNumber));
+      const { results, pages, refreshedToken } = await pclFind(token, 'case', buildCaseCriteria(c.caseNumber));
+      if (refreshedToken && refreshedToken !== token) {
+        token = refreshedToken;
+        sessionRec.token = token;
+        await env.WATCHLIST.put('session:' + sessionId, JSON.stringify(sessionRec),
+          { expirationTtl: SESSION_TTL_SECONDS });
+      }
       await logFee(env, 'Scheduled re-check — ' + c.caseNumber, pages);
       status.checked++;
       const match = results.find(r => r.caseNumber === c.caseNumber) || results[0];
@@ -441,6 +473,7 @@ export default {
           return request.method === 'POST' ? await handleWatchlistPost(env, request)
                                            : await handleWatchlistGet(env, request);
         case '/api/watchlist/seen': return await handleWatchlistSeen(env, request);
+        case '/api/watchlist/remove': return await handleWatchlistRemove(env, request);
         case '/api/status': {
           const cron = JSON.parse((await env.WATCHLIST.get('cronStatus')) || 'null');
           return json(request, { ok: true, cron });
