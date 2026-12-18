@@ -19,6 +19,9 @@
   header h1{margin:0;font-size:clamp(1.3rem,5.6vw,1.7rem);letter-spacing:.02em;line-height:1.15}
   header h1 .accent{color:var(--cyan)}
   header p{margin:.25rem 0 0;color:var(--base1);font-size:.95rem}
+  #sessionBar{margin-top:.65rem;font-size:.92rem;color:var(--base1)}
+  #sessionState{color:var(--base2)}
+  #signOutBtn{background:transparent;color:var(--cyan);border:1px solid var(--cyan);border-radius:.4rem;padding:.28rem .7rem;font-size:.88rem;cursor:pointer;margin-left:.5rem}
   #demoBanner{display:none;background:var(--yellow);color:var(--base03);
     padding:.45rem 1rem;font-size:.9rem;font-family:Helvetica,Arial,sans-serif}
   main{max-width:1080px;margin:0 auto;padding:1.25rem 1rem 3rem;
@@ -69,6 +72,7 @@
 <header>
   <h1>Pacemaker <span class="accent">· PACER Dashboard</span></h1>
   <p>Your cases, deadlines, and PACER spend — without the PACER website.</p>
+  <div id="sessionBar"><span id="sessionState">Not signed in</span> <button id="signOutBtn" type="button" style="display:none">Sign out</button></div>
 </header>
 <div id="demoBanner">Demo mode — sample data only. No PACER account is connected and nothing is billed.</div>
 
@@ -165,7 +169,7 @@
    CONFIG — set this to the deployed Worker URL after
    `wrangler deploy` (see README.md). All API calls go there.
    ============================================================ */
-const WORKER_BASE = 'https://pacemaker.rtmcatee.workers.dev';
+const WORKER_BASE = 'https://pacemaker.robertmcatee.net';
 
 const DEMO = new URLSearchParams(location.search).has('demo');
 if (DEMO) document.getElementById('demoBanner').style.display = 'block';
@@ -277,12 +281,28 @@ async function loadAll() {
   }
 }
 
+/* ---------------- session state ---------------- */
+function enterSignedIn(name) {
+  document.getElementById('loginPanel').style.display = 'none';
+  document.getElementById('sessionState').textContent = 'Signed in as ' + name;
+  document.getElementById('signOutBtn').style.display = '';
+}
+document.getElementById('signOutBtn').addEventListener('click', async () => {
+  try { await api('/api/logout', { method: 'POST', body: '{}' }); } catch (e) { /* reload regardless */ }
+  location.reload();
+});
+async function refreshSession() {
+  if (DEMO) return;
+  try { const me = await api('/api/me'); if (me.username) enterSignedIn(me.username); }
+  catch (e) { /* no live session — the sign-in box stays visible */ }
+}
+
 /* ---------------- actions ---------------- */
 document.getElementById('loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   const msg = document.getElementById('loginMsg');
   msg.className = 'msg'; msg.textContent = 'Signing in…';
-  if (DEMO) { msg.className = 'msg ok'; msg.textContent = 'Demo mode: sign-in simulated. Panels below show sample data.'; return; }
+  if (DEMO) { msg.className = 'msg ok'; msg.textContent = 'Demo mode: sign-in simulated. Panels below show sample data.'; enterSignedIn(username.value || 'demo'); return; }
   try {
     const body = { username: username.value, password: password.value, otp: otp.value || undefined };
     const start = await api('/api/login', { method: 'POST', body: JSON.stringify(body) });
@@ -300,6 +320,7 @@ document.getElementById('loginForm').addEventListener('submit', async e => {
     }
     if (!done) throw new Error('PACER did not answer within 3 minutes — try again');
     msg.className = 'msg ok'; msg.textContent = 'Signed in. Your PACER session is held by the worker.';
+    enterSignedIn(username.value);
     loadAll();
   } catch (err) { msg.className = 'msg err'; msg.textContent = 'Sign-in failed: ' + err.message; }
 });
@@ -328,6 +349,7 @@ document.getElementById('watchForm').addEventListener('submit', async e => {
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
 });
 
+refreshSession();
 loadAll();
 </script>
 </body>

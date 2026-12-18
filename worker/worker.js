@@ -279,6 +279,14 @@ async function handleLoginStatus(env, request) {
   return json(request, { status: 'pending' });
 }
 
+async function handleMe(env, request) {
+  const id = sessionIdFrom(request);
+  if (!id) return json(request, { error: 'Not signed in' }, 401);
+  const s = JSON.parse((await env.WATCHLIST.get('session:' + id)) || 'null');
+  if (!s) return json(request, { error: 'Not signed in' }, 401);
+  return json(request, { username: s.username });
+}
+
 async function handleLogout(env, request) {
   const id = sessionIdFrom(request);
   if (id) await env.WATCHLIST.delete('session:' + id);
@@ -423,6 +431,7 @@ export default {
       switch (url.pathname) {
         case '/api/login':    return await handleLogin(env, request, ctx);
         case '/api/login/status': return await handleLoginStatus(env, request);
+        case '/api/me':       return await handleMe(env, request);
         case '/api/logout':   return await handleLogout(env, request);
         case '/api/search':   return await handleSearch(env, request);
         case '/api/fees':     return json(request, await feeSummary(env));
