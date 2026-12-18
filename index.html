@@ -171,15 +171,17 @@
           </select></div>
         <button type="submit" style="margin-top:0">Compute</button>
       </div>
+      <label style="display:block;margin-top:.5rem;font-weight:normal"><input type="checkbox" id="calcTexas" checked>
+        Texas court — also count Texas state holidays (Rule 6(a)(6) counts the holidays of the
+        state where the court sits)</label>
     </form>
     <div id="calcResult"></div>
     <p class="note">Counting follows Rule 6(a): the trigger day is not counted, every day after
-      it is, and a last day falling on a Saturday, Sunday, or federal holiday rolls to the next
+      it is, and a last day falling on a Saturday, Sunday, or legal holiday rolls to the next
       day that is not. Rule 6(d) adds three days only for mail, clerk, or agreed-means service;
       electronic service has earned none since December 2016. A day ends at midnight in the
-      court’s time zone (Rule 6(a)(4)). Days the clerk’s office is inaccessible and holidays
-      your court declares beyond the federal list are not counted here — check the court’s
-      own schedule.</p>
+      court’s time zone (Rule 6(a)(4)). Days the clerk’s office is inaccessible are not counted
+      here — check the court’s own schedule.</p>
   </section>
 
   <!-- (c) Watchlist -->
@@ -399,8 +401,26 @@ function federalHolidays(year) {
   H.push({ date: isoOf(nthWeekday(year, 8, 1, 1)), name: 'Labor Day' });
   H.push({ date: isoOf(nthWeekday(year, 9, 1, 2)), name: 'Columbus Day' });
   H.push({ date: isoOf(nthWeekday(year, 10, 4, 4)), name: 'Thanksgiving Day' });
-  if ((year - 1) % 4 === 0) H.push({ date: year + '-01-20', name: 'Inauguration Day' });
   return H;
+}
+/* Texas state holidays (Gov't Code § 662.003) beyond the federal
+   list. Rule 6(a)(6) counts state-declared holidays of the state
+   where the district court sits for periods measured forward.
+   Inauguration Day is deliberately absent from the federal list:
+   it is a legal holiday only in the District of Columbia area,
+   and counting it in Texas could push a due date a day late. */
+function texasHolidays(year) {
+  const friAfterThanksgiving = addDaysStr(isoOf(nthWeekday(year, 10, 4, 4)), 1);
+  return [
+    { date: year + '-01-19', name: 'Confederate Heroes Day (Texas state holiday)' },
+    { date: year + '-03-02', name: 'Texas Independence Day (Texas state holiday)' },
+    { date: year + '-03-31', name: 'Cesar Chavez Day (Texas state holiday)' },
+    { date: year + '-04-21', name: 'San Jacinto Day (Texas state holiday)' },
+    { date: year + '-08-27', name: 'LBJ Day (Texas state holiday)' },
+    { date: friAfterThanksgiving, name: 'Day after Thanksgiving (Texas state holiday)' },
+    { date: year + '-12-24', name: 'December 24 (Texas state holiday)' },
+    { date: year + '-12-26', name: 'December 26 (Texas state holiday)' },
+  ];
 }
 function fmtDate(s) {
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -419,10 +439,13 @@ function rollForward(dateStr, hol) {
     return { date: d, steps };
   }
 }
-function computeDeadline(trigger, days, serviceAdd) {
+function computeDeadline(trigger, days, serviceAdd, texas) {
   const y0 = +trigger.slice(0, 4);
   const hol = new Map();
-  for (const y of [y0, y0 + 1]) for (const h of federalHolidays(y)) hol.set(h.date, h.name);
+  for (const y of [y0, y0 + 1]) {
+    for (const h of federalHolidays(y)) hol.set(h.date, h.name);
+    if (texas) for (const h of texasHolidays(y)) if (!hol.has(h.date)) hol.set(h.date, h.name);
+  }
   const trace = [];
   let due = addDaysStr(trigger, days);
   trace.push('Trigger day ' + fmtDate(trigger) + ' is not counted. Counting ' + days + ' days lands on ' + fmtDate(due) + '.');
@@ -452,7 +475,7 @@ document.getElementById('calcForm').addEventListener('submit', e => {
   const serviceAdd = parseInt(document.getElementById('calcService').value, 10);
   const label = document.getElementById('calcLabel').value.trim();
   if (!trigger || !days) return;
-  lastCalc = computeDeadline(trigger, days, serviceAdd);
+  lastCalc = computeDeadline(trigger, days, serviceAdd, document.getElementById('calcTexas').checked);
   lastCalc.label = label;
   document.getElementById('calcResult').innerHTML =
     '<p class="calcDue">Due: ' + esc(fmtDate(lastCalc.due)) + '</p>' +
