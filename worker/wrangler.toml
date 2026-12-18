@@ -7,7 +7,7 @@ compatibility_date = "2026-12-01"
 #   wrangler kv namespace create WATCHLIST
 [[kv_namespaces]]
 binding = "WATCHLIST"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "e21c142756354c1ebf998da851bfd16c"
 
 # Re-check watched cases every 6 hours (runs only while a stored
 # PACER session token is still valid — see worker.js).
