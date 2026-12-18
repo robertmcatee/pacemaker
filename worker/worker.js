@@ -164,11 +164,15 @@ async function pclFind(token, kind, criteria) {
    KV layout (single namespace, binding WATCHLIST):
      session:<id>        -> { token, username, createdAt }   (TTL)
      latestSession       -> session id of the most recent login
-     watchlist           -> [ { court, caseNumber, title, ... } ]
-     deadlines           -> [ { date, label } ]
-     opinions            -> [ { date, title, cite, judge, summary, url } ]
-     fees:<YYYY-Qn>      -> [ { ts, description, pages, amount } ]
+     watchlist:<user>    -> [ { court, caseNumber, title, ... } ]
+     deadlines:<user>    -> [ { date, label } ]
+     opinions:<user>     -> [ { date, title, cite, judge, summary, url } ]
+     fees:<user>:<YYYY-Qn> -> [ { ts, description, pages, amount } ]
      cronStatus          -> { lastRun, checked, changed, note }
+   The un-keyed watchlist/deadlines/opinions/fees keys are the
+   single-user first build's data. They belong to LEGACY_OWNER
+   alone and migrate only into that account — never into the
+   first other account that happens to read them.
    ============================================================ */
 
 function corsHeaders(request) {
@@ -210,10 +214,12 @@ async function requireToken(env, request) {
 }
 
 /* Personal data is keyed to the PACER account that owns it —
-   watchlist:<user>, deadlines:<user>, fees:<user>:<quarter> — so
-   one account's dashboard never shows another's. The un-keyed
-   legacy keys (from the single-user first build) are migrated on
-   first read and left in place as a fallback. */
+   watchlist:<user>, deadlines:<user>, opinions:<user>,
+   fees:<user>:<quarter> — so one account's dashboard never shows
+   another's. The un-keyed legacy keys (from the single-user first
+   build) are that one user's data: they migrate only into
+   LEGACY_OWNER's account. Any other account starts empty. */
+const LEGACY_OWNER = 'robertmcatee';
 async function logFee(env, username, description, pages) {
   const now = new Date();
   const key = 'fees:' + username + ':' + quarterKey(now);
@@ -226,7 +232,7 @@ async function feeSummary(env, username) {
   const now = new Date();
   const key = 'fees:' + username + ':' + quarterKey(now);
   let raw = await env.WATCHLIST.get(key);
-  if (raw === null) {
+  if (raw === null && username === LEGACY_OWNER) {
     const legacy = await env.WATCHLIST.get('fees:' + quarterKey(now));
     if (legacy !== null) { await env.WATCHLIST.put(key, legacy); raw = legacy; }
   }
@@ -240,18 +246,14 @@ async function feeSummary(env, username) {
   };
 }
 
-async function getList(env, key) {
-  return JSON.parse((await env.WATCHLIST.get(key)) || '[]');
-}
-async function putList(env, key, list) {
-  await env.WATCHLIST.put(key, JSON.stringify(list));
-}
 async function getUserList(env, base, username) {
   const keyed = base + ':' + username;
   const raw = await env.WATCHLIST.get(keyed);
   if (raw !== null) return JSON.parse(raw);
-  const legacy = await env.WATCHLIST.get(base);
-  if (legacy !== null) { await env.WATCHLIST.put(keyed, legacy); return JSON.parse(legacy); }
+  if (username === LEGACY_OWNER) {
+    const legacy = await env.WATCHLIST.get(base);
+    if (legacy !== null) { await env.WATCHLIST.put(keyed, legacy); return JSON.parse(legacy); }
+  }
   return [];
 }
 async function putUserList(env, base, username, list) {
@@ -318,7 +320,13 @@ async function handleMe(env, request) {
 
 async function handleLogout(env, request) {
   const id = sessionIdFrom(request);
-  if (id) await env.WATCHLIST.delete('session:' + id);
+  if (id) {
+    await env.WATCHLIST.delete('session:' + id);
+    // The cron must not keep a pointer to a signed-out session.
+    if ((await env.WATCHLIST.get('latestSession')) === id) {
+      await env.WATCHLIST.delete('latestSession');
+    }
+  }
   const cookie = SESSION_COOKIE + '=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0';
   return json(request, { ok: true }, 200, { 'Set-Cookie': cookie });
 }
@@ -342,7 +350,7 @@ async function handleSearch(env, request) {
     await logFee(env, session.username, (kind === 'party' ? 'Party search — ' : 'Case search — ') + query, pages);
     return json(request, { results, pagesBilled: pages });
   } catch (e) {
-    await env.WATCHLIST.put('lastSearchError',
+    await env.WATCHLIST.put('lastSearchError:' + session.username,
       JSON.stringify({ ts: new Date().toISOString(), kind, query, error: e.message }));
     return json(request, { error: e.message }, e.code === 'SESSION_EXPIRED' ? 401 : 502);
   }
@@ -416,17 +424,18 @@ function withFlags(list) {
 }
 
 async function handleOpinions(env, request) {
+  const s = await getSession(env, request);
   if (request.method === 'POST') {
     const entry = await request.json().catch(() => ({}));
     if (!entry.title) return json(request, { error: 'Title is required' }, 400);
-    const list = await getList(env, 'opinions');
+    const list = await getUserList(env, 'opinions', s.username);
     if (!list.some(o => o.cite === entry.cite && o.title === entry.title)) {
       list.unshift(entry);
-      await putList(env, 'opinions', list.slice(0, 100));
+      await putUserList(env, 'opinions', s.username, list.slice(0, 100));
     }
     return json(request, { ok: true, opinions: list });
   }
-  return json(request, { opinions: await getList(env, 'opinions') });
+  return json(request, { opinions: await getUserList(env, 'opinions', s.username) });
 }
 
 /* ---------------- cron ----------------
