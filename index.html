@@ -59,6 +59,9 @@
   .meter{height:16px;background:var(--base2);border-radius:8px;overflow:hidden;margin:.5rem 0}
   .meter > div{height:100%;background:var(--cyan)}
   .fees{font-size:.92rem} .fees .big{font-size:1.35rem;color:var(--base03)}
+  .feeFlex{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:1.5rem}
+  @media (max-width:640px){.feeFlex{grid-template-columns:minmax(0,1fr)}}
+  #loginPanel form{max-width:30rem}
   .note{font-size:.82rem;color:var(--base00);margin-top:.5rem}
   .opinion{border-bottom:1px solid var(--base2);padding:.55rem 0}
   .opinion:last-child{border-bottom:0}
@@ -78,7 +81,7 @@
 
 <main>
   <!-- (a) Login -->
-  <section class="panel" id="loginPanel">
+  <section class="panel wide" id="loginPanel">
     <h2>Sign in to PACER</h2>
     <form id="loginForm">
       <label for="username">PACER username</label>
@@ -96,16 +99,20 @@
   </section>
 
   <!-- (e) Fee meter -->
-  <section class="panel" id="feePanel">
+  <section class="panel wide" id="feePanel">
     <h2>Fee meter <span class="sub" id="feeQuarter"></span></h2>
-    <div class="fees"><span class="big" id="feeUsed">$0.00</span> of
-      <span id="feeCap">$30.00</span> quarterly waiver used</div>
-    <div class="meter"><div id="feeBar" style="width:0%"></div></div>
-    <div class="fees" id="feeHeadroom"></div>
-    <p class="note">PACER charges $0.10 per page; fees are waived when the quarter’s total
-      is $30 or less. On <strong>January 1, 2027</strong> the rate rises to $0.12 per page
-      and the waiver threshold to $40.</p>
-    <div id="feeLog"></div>
+    <div class="feeFlex">
+      <div>
+        <div class="fees"><span class="big" id="feeUsed">$0.00</span> of
+          <span id="feeCap">$30.00</span> quarterly waiver used</div>
+        <div class="meter"><div id="feeBar" style="width:0%"></div></div>
+        <div class="fees" id="feeHeadroom"></div>
+        <p class="note">PACER charges $0.10 per page; fees are waived when the quarter’s total
+          is $30 or less. On <strong>January 1, 2027</strong> the rate rises to $0.12 per page
+          and the waiver threshold to $40.</p>
+      </div>
+      <div id="feeLog"></div>
+    </div>
   </section>
 
   <!-- (b) Search -->
