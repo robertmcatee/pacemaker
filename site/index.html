@@ -35,6 +35,12 @@
   .formgrid-search>*,.formgrid-watch>*,.formgrid-calc>*{min-width:0}
   .calcDue{font-size:1.25rem;margin:.7rem 0 .2rem;color:var(--base03)}
   .trace{margin:.3rem 0 .6rem 1.1rem;font-size:.9rem;color:var(--base01)}
+  .attnItem{padding:.35rem 0;border-bottom:1px solid var(--base2)}
+  .attnItem:last-child{border-bottom:none}
+  .ecfBar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.4rem 0}
+  a.btn{display:inline-block;background:var(--blue);color:#fff;padding:.5rem .9rem;border-radius:4px;text-decoration:none;font-size:.92rem}
+  a.btn.alt{background:var(--base2);color:var(--base03)}
+  #homeCourt{width:auto;display:inline-block;margin-left:.4rem}
   @media (max-width:640px){
     .formgrid-search{grid-template-columns:minmax(0,1fr)}
     .formgrid-watch{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
@@ -102,21 +108,47 @@
       only the token is kept, server-side.</p>
   </section>
 
+  <!-- Attention -->
+  <section class="panel wide" id="attentionPanel">
+    <h2>Needs you <span class="sub">changed cases, and what is due in the next 30 days</span></h2>
+    <div id="attentionList"><p class="empty">Sign in to see what needs you.</p></div>
+  </section>
+
+  <!-- CM/ECF launch bar -->
+  <section class="panel wide" id="ecfPanel">
+    <h2>CM/ECF <span class="sub">the filing system’s own doors</span></h2>
+    <div class="ecfBar">
+      <label for="homeCourt" style="margin:0">Home court
+        <select id="homeCourt">
+          <option value="txwd">TXWD — W.D. Texas</option>
+          <option value="txnd">TXND — N.D. Texas</option>
+          <option value="txsd">TXSD — S.D. Texas</option>
+          <option value="txed">TXED — E.D. Texas</option>
+          <option value="txwb">TXWB — W.D. Texas Bankruptcy</option>
+          <option value="txnb">TXNB — N.D. Texas Bankruptcy</option>
+          <option value="txsb">TXSB — S.D. Texas Bankruptcy</option>
+          <option value="txeb">TXEB — E.D. Texas Bankruptcy</option>
+          <option value="ca5">CA5 — Fifth Circuit</option>
+        </select></label>
+      <span id="ecfButtons"></span>
+    </div>
+    <p class="note">CM/ECF brings you in at its front door — it will not carry a deeper link
+      through its login. Pick the menu there: Civil to file, Query for a case, Reports for
+      docket sheets and written opinions, Utilities for your account and billing. The case
+      buttons in the watchlist open that case’s own court and copy its number, so one paste
+      finishes the trip.</p>
+  </section>
+
   <!-- (e) Fee meter -->
   <section class="panel wide" id="feePanel">
     <h2>Fee meter <span class="sub" id="feeQuarter"></span></h2>
-    <div class="feeFlex">
-      <div>
-        <div class="fees"><span class="big" id="feeUsed">$0.00</span> of
-          <span id="feeCap">$30.00</span> quarterly waiver used</div>
-        <div class="meter"><div id="feeBar" style="width:0%"></div></div>
-        <div class="fees" id="feeHeadroom"></div>
-        <p class="note">PACER charges $0.10 per page; fees are waived when the quarter’s total
-          is $30 or less. On <strong>January 1, 2027</strong> the rate rises to $0.12 per page
-          and the waiver threshold to $40.</p>
-      </div>
-      <div id="feeLog"></div>
-    </div>
+    <div class="fees"><span class="big" id="feeUsed">$0.00</span> of
+      <span id="feeCap">$30.00</span> quarterly waiver used · <span id="feeHeadroom"></span></div>
+    <div class="meter"><div id="feeBar" style="width:0%"></div></div>
+    <details><summary>Charge log</summary><div id="feeLog" style="margin-top:.5rem"></div></details>
+    <p class="note">PACER charges $0.10 per page; fees are waived when the quarter’s total
+      is $30 or less. On <strong>January 1, 2027</strong> the rate rises to $0.12 per page
+      and the waiver threshold to $40.</p>
   </section>
 
   <!-- (b) Search -->
@@ -242,7 +274,7 @@ const demoData = {
   ]},
   watchlist: [
     { court: 'TXWD', caseNumber: '5:26-cv-01861', title: 'Ortega v. Millennium Funding Source LLC',
-      judge: 'Xavier Rodriguez', status: 'Closed 12/15/2026', changed: false,
+      judge: 'Xavier Rodriguez', status: 'Closed 12/15/2026', changed: true,
       lastLook: '2026-12-17', entries: 31,
       keyDate: 'Settlement-enforcement jurisdiction ends 2028-07-17' },
   ],
@@ -291,11 +323,21 @@ function renderWatchlist(rows) {
         <td>${esc(c.court)}</td>
         <td>${esc(c.status)}${/closed|terminated/i.test(c.status||'') ? '<span class="badge closed">closed</span>' : ''}</td>
         <td>${esc(c.lastLook || '—')}</td>
-        <td>${c.changed ? `<button class="ghost" data-seen="${i}">Mark seen</button>` : ''}
+        <td><button class="ghost" data-ecf="${i}">CM/ECF ↗</button>
+          <button class="ghost" data-copy="${i}">Copy №</button>
+          ${c.changed ? `<button class="ghost" data-seen="${i}">Mark seen</button>` : ''}
           <button class="ghost" data-unwatch="${i}">Remove</button></td></tr>`).join('') + '</table>'
     : '<p class="empty">No watched cases yet. Add one below, or from a search result.</p>';
+  document.querySelectorAll('[data-ecf]').forEach(b => b.addEventListener('click', () => {
+    const c = rows[+b.dataset.ecf];
+    window.open(ecfUrl(c.court), '_blank');
+    copyText(c.caseNumber, b, 'CM/ECF ↗');
+  }));
+  document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
+    copyText(rows[+b.dataset.copy].caseNumber, b, 'Copy №');
+  }));
   document.querySelectorAll('[data-seen]').forEach(b => b.addEventListener('click', async () => {
-    if (DEMO) { rows[+b.dataset.seen].changed = false; renderWatchlist(rows); return; }
+    if (DEMO) { rows[+b.dataset.seen].changed = false; renderWatchlist(rows); renderAttention(); return; }
     await api('/api/watchlist/seen', { method: 'POST', body: JSON.stringify(rows[+b.dataset.seen]) });
     loadWatchlist();
   }));
@@ -340,10 +382,65 @@ function renderSearchResults(rows) {
   }));
 }
 
+/* ---------------- CM/ECF doors and the attention strip ---------------- */
+function ecfUrl(court) { return 'https://ecf.' + String(court || 'txwd').toLowerCase() + '.uscourts.gov/'; }
+function courtSite(court) { return 'https://www.' + String(court || 'txwd').toLowerCase() + '.uscourts.gov/'; }
+function copyText(text, btn, restoreLabel) {
+  const done = () => { if (btn) { btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = restoreLabel; }, 1600); } };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); } catch (e) { /* clipboard unavailable */ }
+  document.body.removeChild(ta); done();
+}
+function renderEcfBar() {
+  const court = document.getElementById('homeCourt').value;
+  const ecf = ecfUrl(court);
+  const btns = [
+    ['File — Civil', ecf, ''], ['Query', ecf, ''], ['Reports', ecf, ''],
+    ['Utilities', ecf, ''], ['Court website', courtSite(court), 'alt'],
+    ['Manage PACER account', 'https://pacer.uscourts.gov/', 'alt'],
+  ];
+  document.getElementById('ecfButtons').innerHTML =
+    btns.map(b => '<a class="btn ' + b[2] + '" target="_blank" rel="noopener" href="' + b[1] + '">' + b[0] + '</a>').join(' ');
+}
+(function initEcfBar() {
+  const sel = document.getElementById('homeCourt');
+  try { const saved = localStorage.getItem('pacemaker.homeCourt'); if (saved) sel.value = saved; } catch (e) { /* storage unavailable */ }
+  sel.addEventListener('change', () => {
+    try { localStorage.setItem('pacemaker.homeCourt', sel.value); } catch (e) { /* storage unavailable */ }
+    renderEcfBar();
+  });
+  renderEcfBar();
+})();
+
+let lastCases = null, lastDeadlines = null;
+function renderAttention() {
+  if (!lastCases && !lastDeadlines) return;
+  const items = [];
+  for (const c of (lastCases || [])) {
+    if (c.changed) items.push('<strong>Changed since your last look:</strong> ' + esc(c.title) + ' (' + esc(c.caseNumber) + ')');
+  }
+  const now = Date.now(), in30 = now + 30 * 24 * 3600 * 1000;
+  for (const d of (lastDeadlines || [])) {
+    const t = new Date(d.date + 'T23:59:59').getTime();
+    if (t < now) items.push('<strong>Overdue:</strong> ' + esc(d.label) + ' — was due ' + esc(d.date));
+    else if (t <= in30) items.push('<strong>Due ' + esc(d.date) + ':</strong> ' + esc(d.label));
+  }
+  document.getElementById('attentionList').innerHTML = items.length
+    ? items.map(h => '<div class="attnItem">' + h + '</div>').join('')
+    : '<p class="empty">Nothing needs you today.</p>';
+}
+
 /* ---------------- loading ---------------- */
 async function loadFees()      { renderFees(DEMO ? demoData.fees : await api('/api/fees')); }
-async function loadWatchlist() { renderWatchlist(DEMO ? demoData.watchlist : (await api('/api/watchlist')).cases); }
-async function loadDeadlines() { renderDeadlines(DEMO ? demoData.deadlines : (await api('/api/deadlines')).deadlines); }
+async function loadWatchlist() { lastCases = DEMO ? demoData.watchlist : (await api('/api/watchlist')).cases; renderWatchlist(lastCases); renderAttention(); }
+async function loadDeadlines() { lastDeadlines = DEMO ? demoData.deadlines : (await api('/api/deadlines')).deadlines; renderDeadlines(lastDeadlines); renderAttention(); }
 async function loadOpinions()  { renderOpinions(DEMO ? demoData.opinions : (await api('/api/opinions')).opinions); }
 async function loadAll() {
   for (const fn of [loadFees, loadWatchlist, loadDeadlines, loadOpinions]) {
@@ -366,6 +463,7 @@ async function refreshSession() {
   try { const me = await api('/api/me'); if (me.username) enterSignedIn(me.username); }
   catch (e) {
     /* No live session — dashboard data stays private behind sign-in. */
+    document.getElementById('attentionList').innerHTML = '<p class="empty">Sign in to see what needs you.</p>';
     document.getElementById('watchList').innerHTML = '<p class="empty">Sign in to see your watched cases.</p>';
     document.getElementById('deadlineList').innerHTML = '<p class="empty">Sign in to see your deadlines.</p>';
     document.getElementById('opinionList').innerHTML = '<p class="empty">Sign in to see the opinions stream.</p>';
