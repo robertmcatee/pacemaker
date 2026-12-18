@@ -238,7 +238,19 @@
 
   <!-- (f) Opinions -->
   <section class="panel" id="opinionPanel">
-    <h2>Written opinions <span class="sub">San Antonio division, civil</span></h2>
+    <h2>Written opinions <span class="sub">Western District of Texas, civil</span></h2>
+    <div style="margin-bottom:.5rem"><label for="opinionDivision" style="margin:0">Division
+      <select id="opinionDivision" style="width:auto;display:inline-block;margin-left:.4rem">
+        <option value="all">All divisions</option>
+        <option value="Austin">Austin</option>
+        <option value="Del Rio">Del Rio</option>
+        <option value="El Paso">El Paso</option>
+        <option value="Midland-Odessa">Midland-Odessa</option>
+        <option value="San Antonio">San Antonio</option>
+        <option value="Waco">Waco</option>
+        <option value="Pecos">Pecos</option>
+      </select></label>
+      <span class="note" style="margin-left:.4rem">your home division is the opening view</span></div>
     <div id="opinionList"></div>
     <form id="opinionForm" style="margin-top:.7rem">
       <div><label for="oTitle">Case name</label><input id="oTitle" placeholder="Clark v. Chuy’s Opco, Inc." required></div>
@@ -368,13 +380,34 @@ function renderDeadlines(rows) {
     : '<p class="empty">Nothing due in the next 30 days.</p>';
 }
 
-function renderOpinions(rows) {
-  document.getElementById('opinionList').innerHTML = rows && rows.length
-    ? rows.map(o => `<div class="opinion"><a href="${esc(o.url)}" target="_blank" rel="noopener"><strong>${esc(o.title)}</strong></a>
-        <div class="meta">${esc(o.date)} · ${esc(o.cite)} · ${esc(o.judge)}</div>
-        <div>${esc(o.summary)}</div></div>`).join('')
-    : '<p class="empty">No opinions in the stream yet.</p>';
+const TXWD_DIVISIONS = { '1': 'Austin', '2': 'Del Rio', '3': 'El Paso', '4': 'Midland-Odessa', '5': 'San Antonio', '6': 'Waco', '7': 'Pecos' };
+function divisionOf(o) {
+  if (o.division) return o.division;
+  const m = /(\d):\d{2}-cv-/i.exec(o.cite || '');
+  return m ? (TXWD_DIVISIONS[m[1]] || '') : '';
 }
+let lastOpinions = null;
+function renderOpinions(rows) {
+  if (rows) lastOpinions = rows;
+  if (!lastOpinions) return; /* nothing loaded yet — leave the placeholder */
+  const all = lastOpinions;
+  const filter = document.getElementById('opinionDivision').value;
+  const shown = filter === 'all' ? all : all.filter(o => divisionOf(o) === filter);
+  document.getElementById('opinionList').innerHTML = shown.length
+    ? shown.map(o => `<div class="opinion"><a href="${esc(o.url)}" target="_blank" rel="noopener"><strong>${esc(o.title)}</strong></a>
+        <div class="meta">${esc(o.date)} · ${esc(o.cite)}${o.judge ? ' · ' + esc(o.judge) : ''}${divisionOf(o) ? ' · ' + esc(divisionOf(o)) + ' Division' : ''}</div>
+        ${o.summary ? '<div>' + esc(o.summary) + '</div>' : ''}</div>`).join('')
+    : '<p class="empty">' + (all.length ? 'No opinions from that division yet.' : 'No opinions in the stream yet.') + '</p>';
+}
+(function initOpinionFilter() {
+  const sel = document.getElementById('opinionDivision');
+  try { sel.value = localStorage.getItem('pacemaker.homeDivision') || 'San Antonio'; } catch (e) { sel.value = 'San Antonio'; }
+  if (!sel.value) sel.value = 'San Antonio';
+  sel.addEventListener('change', () => {
+    try { localStorage.setItem('pacemaker.homeDivision', sel.value); } catch (e) { /* storage unavailable */ }
+    renderOpinions();
+  });
+})();
 
 let lastSearchRows = [];
 function renderSearchResults(rows) {
@@ -454,6 +487,7 @@ async function loadFees()      { renderFees(DEMO ? demoData.fees : await api('/a
 async function loadWatchlist() { lastCases = DEMO ? demoData.watchlist : (await api('/api/watchlist')).cases; renderWatchlist(lastCases); renderAttention(); }
 async function loadDeadlines() { lastDeadlines = DEMO ? demoData.deadlines : (await api('/api/deadlines')).deadlines; renderDeadlines(lastDeadlines); renderAttention(); }
 async function loadOpinions()  { renderOpinions(DEMO ? demoData.opinions : (await api('/api/opinions')).opinions); }
+
 async function loadAll() {
   for (const fn of [loadFees, loadWatchlist, loadDeadlines, loadOpinions]) {
     try { await fn(); } catch (e) { /* panel stays empty until sign-in */ }

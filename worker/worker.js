@@ -435,7 +435,69 @@ async function handleOpinions(env, request) {
     }
     return json(request, { ok: true, opinions: list });
   }
-  return json(request, { opinions: await getUserList(env, 'opinions', s.username) });
+  /* The panel shows the user's own additions merged with the
+     shared govinfo stream (public data, one copy for everyone). */
+  const mine = await getUserList(env, 'opinions', s.username);
+  const stream = await getList_(env, 'opinions:stream');
+  const seen = new Set(mine.map(o => (o.cite || '') + '|' + (o.title || '').toLowerCase()));
+  const merged = mine.concat(stream.filter(o => !seen.has((o.cite || '') + '|' + (o.title || '').toLowerCase())));
+  merged.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  return json(request, { opinions: merged });
+}
+async function getList_(env, key) {
+  return JSON.parse((await env.WATCHLIST.get(key)) || '[]');
+}
+
+/* ---------------- govinfo opinions stream ----------------
+   Pulls every TXWD civil opinion govinfo publishes, all seven
+   divisions, into the shared stream. Runs off the worker cron,
+   at most once per five hours; govinfo loads in nightly batches,
+   so the collections endpoint is paged at 1000 and filtered by
+   package id (USCOURTS-txwd-<division digit>_…-cv-…). A personal
+   govinfo key can be set as GOVINFO_KEY; the shared DEMO_KEY is
+   the fallback and its rate limits only ever delay a refresh. */
+const TXWD_DIVISIONS = { '1': 'Austin', '2': 'Del Rio', '3': 'El Paso', '4': 'Midland-Odessa', '5': 'San Antonio', '6': 'Waco', '7': 'Pecos' };
+async function refreshOpinionStream(env) {
+  try {
+    const meta = JSON.parse((await env.WATCHLIST.get('opinionsStreamMeta')) || 'null') || {};
+    if (meta.lastRun && Date.now() - meta.lastRun < 5 * 3600 * 1000) return;
+    const key = env.GOVINFO_KEY || 'DEMO_KEY';
+    const since = meta.watermark || new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString().slice(0, 19) + 'Z';
+    const stream = await getList_(env, 'opinions:stream');
+    const known = new Set(stream.map(o => o.pkg));
+    let maxModified = since;
+    let offset = 0;
+    for (let page = 0; page < 3; page++) {
+      const url = 'https://api.govinfo.gov/collections/USCOURTS/' + encodeURIComponent(since) +
+        '?offset=' + offset + '&pageSize=1000&api_key=' + key;
+      const res = await fetch(url);
+      if (!res.ok) return;
+      const data = await res.json();
+      const pkgs = data.packages || [];
+      for (const p of pkgs) {
+        if (p.lastModified > maxModified) maxModified = p.lastModified;
+        if (!p.packageId.startsWith('USCOURTS-txwd-') || !p.packageId.includes('-cv-')) continue;
+        if (known.has(p.packageId)) continue;
+        const sres = await fetch('https://api.govinfo.gov/packages/' + p.packageId + '/summary?api_key=' + key);
+        if (!sres.ok) continue;
+        const s = await sres.json();
+        const digit = (p.packageId.split('-')[2] || '').charAt(0);
+        stream.push({
+          date: s.dateIssued || '', title: s.title || p.title,
+          cite: (s.caseNumber || '') + ', TXWD',
+          judge: s.judge || '', summary: '',
+          url: s.detailsLink || ('https://www.govinfo.gov/app/details/' + p.packageId),
+          division: TXWD_DIVISIONS[digit] || '', pkg: p.packageId,
+        });
+        known.add(p.packageId);
+      }
+      offset += pkgs.length;
+      if (!data.nextPage || pkgs.length === 0) break;
+    }
+    stream.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    await env.WATCHLIST.put('opinions:stream', JSON.stringify(stream.slice(0, 200)));
+    await env.WATCHLIST.put('opinionsStreamMeta', JSON.stringify({ lastRun: Date.now(), watermark: maxModified }));
+  } catch (e) { /* a failed refresh leaves the stream as it was */ }
 }
 
 /* ---------------- cron ----------------
@@ -533,6 +595,6 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(checkWatchedCases(env));
+    ctx.waitUntil((async () => { await refreshOpinionStream(env); await checkWatchedCases(env); })());
   },
 };
