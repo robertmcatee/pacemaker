@@ -143,6 +143,18 @@
       court and copy its number, so one paste finishes the trip.</p>
   </section>
 
+  <!-- Court doors -->
+  <section class="panel wide" id="doorsPanel">
+    <h2>Court doors <span class="sub">the home court’s own function pages</span></h2>
+    <div class="ecfBar" id="doorButtons"></div>
+    <p class="note">Warning: these reports are <strong>not</strong> subject to the 30-page
+      PACER fee cap that limits case-specific reports and documents — a broad one can run
+      up a real bill. Pacemaker only links to each report’s criteria form and never runs a
+      report for you: signed in, you set the criteria and submit it yourself. Like the
+      doors above, sign in to CM/ECF first — a cold click lands on the CM/ECF home page
+      after login.</p>
+  </section>
+
   <!-- (e) Fee meter -->
   <section class="panel wide" id="feePanel">
     <h2>Fee meter <span class="sub" id="feeQuarter"></span></h2>
@@ -525,14 +537,32 @@ function renderEcfBar() {
   document.getElementById('ecfButtons').innerHTML =
     btns.map(b => '<a class="btn ' + b[2] + '" target="_blank" rel="noopener" href="' + b[1] + '">' + b[0] + '</a>').join(' ');
 }
+function renderCourtDoors() {
+  const court = document.getElementById('homeCourt').value;
+  const ecf = ecfUrl(court);
+  const doors = [
+    ['Docket Sheet', 'cgi-bin/DktRpt.pl'],
+    ['Civil Cases Filed', 'cgi-bin/CaseFiled-Rpt.pl'],
+    ['Criminal Cases Filed', 'cgi-bin/CrCaseFiled-Rpt.pl'],
+    ['Docket Activity', 'cgi-bin/DktActivityRpt.pl'],
+    ['Written Opinions', 'cgi-bin/WrtOpRpt.pl'],
+    ['Mobile Query', 'cgi-bin/mobile_query.pl'],
+    ['Billing History', 'cgi-bin/BillingRpt.pl'],
+    ['Change Client Code', 'cgi-bin/ChangeClientCode.pl'],
+  ];
+  document.getElementById('doorButtons').innerHTML =
+    doors.map(d => '<a class="btn" target="_blank" rel="noopener" href="' + ecf + d[1] + '">' + d[0] + '</a>').join(' ');
+}
 (function initEcfBar() {
   const sel = document.getElementById('homeCourt');
   try { const saved = localStorage.getItem('pacemaker.homeCourt'); if (saved) sel.value = saved; } catch (e) { /* storage unavailable */ }
   sel.addEventListener('change', () => {
     try { localStorage.setItem('pacemaker.homeCourt', sel.value); } catch (e) { /* storage unavailable */ }
     renderEcfBar();
+    renderCourtDoors();
   });
   renderEcfBar();
+  renderCourtDoors();
 })();
 
 let lastCases = null, lastDeadlines = null;
