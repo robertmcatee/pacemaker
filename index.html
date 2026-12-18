@@ -134,11 +134,13 @@
         </select></label>
       <span id="ecfButtons"></span>
     </div>
-    <p class="note">Each button aims at its own CM/ECF menu: Civil to file, Query for a
-      case, Reports for docket sheets and written opinions, Utilities for your account and
-      billing. If CM/ECF asks you to sign in first, it carries you on to that menu
-      afterward. The case buttons in the watchlist open that case’s own court and copy its
-      number, so one paste finishes the trip.</p>
+    <p class="note">Sign in to CM/ECF first, then use these doors. NextGen sign-in drops
+      deep links, so a cold click lands on the CM/ECF home page after login instead of the
+      page you picked; once you are signed in, each door goes straight there — Home for the
+      start page, Query for a case lookup, Reports and Utilities for the report menus and
+      your account settings. This PACER account has no filing menu, so there is no File
+      door. The case buttons in the watchlist open the Docket Sheet form at that case’s own
+      court and copy its number, so one paste finishes the trip.</p>
   </section>
 
   <!-- (e) Fee meter -->
@@ -393,7 +395,7 @@ function renderWatchlist(rows) {
     : '<p class="empty">No watched cases yet. Add one below, or from a search result.</p>';
   document.querySelectorAll('[data-ecf]').forEach(b => b.addEventListener('click', () => {
     const c = rows[+b.dataset.ecf];
-    window.open(ecfUrl(c.court), '_blank');
+    window.open(ecfUrl(c.court) + 'cgi-bin/DktRpt.pl', '_blank');
     copyText(c.caseNumber, b, 'CM/ECF ↗');
   }));
   document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
@@ -512,11 +514,12 @@ function renderEcfBar() {
   const court = document.getElementById('homeCourt').value;
   const ecf = ecfUrl(court);
   const btns = [
-    ['File — Civil', ecf + 'cgi-bin/DisplayMenu.pl?CivilMenu', ''],
+    ['Home', ecf + 'cgi-bin/showpage.pl?16', ''],
     ['Query', ecf + 'cgi-bin/iquery.pl', ''],
-    ['Reports', ecf + 'cgi-bin/DisplayMenu.pl?ReportsMenu', ''],
-    ['Utilities', ecf + 'cgi-bin/DisplayMenu.pl?UtilitiesMenu', ''],
+    ['Reports', ecf + 'cgi-bin/DisplayMenu.pl?Reports', ''],
+    ['Utilities', ecf + 'cgi-bin/DisplayMenu.pl?Utilities', ''],
     ['Court website', courtSite(court), 'alt'],
+    ['PACER Case Locator', 'https://pcl.uscourts.gov/', 'alt'],
     ['Manage PACER account', 'https://pacer.psc.uscourts.gov/pscof/manage/maint.jsf', 'alt'],
   ];
   document.getElementById('ecfButtons').innerHTML =
