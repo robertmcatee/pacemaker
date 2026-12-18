@@ -459,6 +459,16 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
     const url = new URL(request.url);
+    /* Dashboard data is private to the signed-in user: everything
+       except the login handshake and the health check requires a
+       live session cookie. (Before this gate, the watchlist,
+       deadlines, fees and opinions endpoints answered anyone who
+       knew the address.) */
+    const PUBLIC_PATHS = ['/api/login', '/api/login/status', '/api/status'];
+    if (!PUBLIC_PATHS.includes(url.pathname)) {
+      const s = await getSession(env, request);
+      if (!s) return json(request, { error: 'Not signed in' }, 401);
+    }
     try {
       switch (url.pathname) {
         case '/api/login':    return await handleLogin(env, request, ctx);

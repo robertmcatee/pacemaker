@@ -319,7 +319,14 @@ document.getElementById('signOutBtn').addEventListener('click', async () => {
 async function refreshSession() {
   if (DEMO) return;
   try { const me = await api('/api/me'); if (me.username) enterSignedIn(me.username); }
-  catch (e) { /* no live session — the sign-in box stays visible */ }
+  catch (e) {
+    /* No live session — dashboard data stays private behind sign-in. */
+    document.getElementById('watchList').innerHTML = '<p class="empty">Sign in to see your watched cases.</p>';
+    document.getElementById('deadlineList').innerHTML = '<p class="empty">Sign in to see your deadlines.</p>';
+    document.getElementById('opinionList').innerHTML = '<p class="empty">Sign in to see the opinions stream.</p>';
+    document.getElementById('feeLog').innerHTML = '<p class="empty">Sign in to see your charges.</p>';
+    document.getElementById('feeHeadroom').textContent = '';
+  }
 }
 
 /* ---------------- actions ---------------- */
