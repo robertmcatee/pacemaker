@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pacemaker fetch diagnostic</title>
+</head>
+<body>
+<h1>Fetch diagnostic</h1>
+<pre id="out">running…</pre>
+<script>
+const BASE = 'https://pacemaker.rtmcatee.workers.dev';
+const out = document.getElementById('out');
+const lines = [];
+function log(s) { lines.push(s); out.textContent = lines.join('\n'); }
+async function trial(name, url, opts) {
+  const t0 = Date.now();
+  try {
+    const r = await fetch(url, opts);
+    const text = await r.text();
+    log(name + ': OK ' + r.status + ' in ' + (Date.now() - t0) + 'ms — ' + text.slice(0, 80));
+  } catch (e) {
+    log(name + ': FAIL in ' + (Date.now() - t0) + 'ms — ' + e.message);
+  }
+}
+(async () => {
+  log('origin: ' + location.origin);
+  await trial('A GET simple (no creds, no headers)', BASE + '/api/fees', {});
+  await trial('B GET creds, no headers', BASE + '/api/fees', { credentials: 'include' });
+  await trial('C GET creds + json header', BASE + '/api/fees',
+    { credentials: 'include', headers: { 'Content-Type': 'application/json' } });
+  await trial('D POST json + creds (preflight)', BASE + '/api/login',
+    { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'pacemaker-test', password: 'not-a-real-password' }) });
+  await trial('E POST text/plain + creds (no preflight)', BASE + '/api/login',
+    { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ username: 'pacemaker-test', password: 'not-a-real-password' }) });
+  log('done');
+})();
+</script>
+</body>
+</html>
