@@ -13,18 +13,26 @@
     --violet:#6c71c4; --blue:#268bd2; --cyan:#2aa198; --green:#859900;
   }
   *{box-sizing:border-box}
+  html,body{overflow-x:clip}
   body{margin:0;font-family:Georgia,'Times New Roman',serif;background:var(--base3);color:var(--base02)}
-  header{background:var(--base03);color:var(--base2);padding:1.1rem 1.5rem}
-  header h1{margin:0;font-size:1.7rem;letter-spacing:.02em}
+  header{background:var(--base03);color:var(--base2);padding:1.1rem 1rem}
+  header h1{margin:0;font-size:clamp(1.3rem,5.6vw,1.7rem);letter-spacing:.02em;line-height:1.15}
   header h1 .accent{color:var(--cyan)}
   header p{margin:.25rem 0 0;color:var(--base1);font-size:.95rem}
   #demoBanner{display:none;background:var(--yellow);color:var(--base03);
-    padding:.45rem 1.5rem;font-size:.9rem;font-family:Helvetica,Arial,sans-serif}
+    padding:.45rem 1rem;font-size:.9rem;font-family:Helvetica,Arial,sans-serif}
   main{max-width:1080px;margin:0 auto;padding:1.25rem 1rem 3rem;
-    display:grid;grid-template-columns:1fr 1fr;gap:1.25rem}
-  @media (max-width:820px){main{grid-template-columns:1fr}}
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.25rem}
+  @media (max-width:820px){main{grid-template-columns:minmax(0,1fr)}}
   section.panel{background:#fffdf4;border:1px solid var(--base2);border-top:4px solid var(--blue);
-    border-radius:6px;padding:1rem 1.15rem 1.15rem;box-shadow:0 1px 3px rgba(7,54,66,.08)}
+    border-radius:6px;padding:1rem 1.15rem 1.15rem;box-shadow:0 1px 3px rgba(7,54,66,.08);min-width:0}
+  .formgrid-search{display:grid;grid-template-columns:160px minmax(0,1fr) auto;gap:.6rem;align-items:end}
+  .formgrid-watch{display:grid;grid-template-columns:110px 170px minmax(0,1fr) auto;gap:.6rem;align-items:end}
+  .formgrid-search>*,.formgrid-watch>*{min-width:0}
+  @media (max-width:640px){
+    .formgrid-search{grid-template-columns:minmax(0,1fr)}
+    .formgrid-watch{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  }
   section.panel h2{margin:.1rem 0 .7rem;font-size:1.15rem;color:var(--base03)}
   section.panel h2 .sub{font-size:.8rem;color:var(--base00);font-weight:normal}
   .wide{grid-column:1 / -1}
@@ -39,7 +47,7 @@
   .msg{font-size:.88rem;margin-top:.6rem;min-height:1.1em}
   .msg.err{color:var(--red)} .msg.ok{color:var(--green)}
   table{width:100%;border-collapse:collapse;font-size:.92rem}
-  th,td{text-align:left;padding:.4rem .35rem;border-bottom:1px solid var(--base2);vertical-align:top}
+  th,td{text-align:left;padding:.4rem .35rem;border-bottom:1px solid var(--base2);vertical-align:top;overflow-wrap:break-word}
   th{font-family:Helvetica,Arial,sans-serif;font-size:.75rem;text-transform:uppercase;
     letter-spacing:.05em;color:var(--base00)}
   .badge{display:inline-block;background:var(--orange);color:#fff;border-radius:9px;
@@ -100,7 +108,7 @@
   <section class="panel wide" id="searchPanel">
     <h2>Search federal cases <span class="sub">PACER Case Locator — all courts</span></h2>
     <form id="searchForm">
-      <div style="display:grid;grid-template-columns:160px 1fr auto;gap:.6rem;align-items:end">
+      <div class="formgrid-search">
         <div>
           <label for="searchType">Search by</label>
           <select id="searchType">
@@ -125,7 +133,7 @@
   <section class="panel wide" id="watchPanel">
     <h2>Watched cases</h2>
     <div id="watchList"></div>
-    <form id="watchForm" style="display:grid;grid-template-columns:110px 170px 1fr auto;gap:.6rem;align-items:end">
+    <form id="watchForm" class="formgrid-watch">
       <div><label for="wCourt">Court</label><input id="wCourt" placeholder="TXWD" required></div>
       <div><label for="wCase">Case number</label><input id="wCase" placeholder="5:26-cv-01861" required></div>
       <div><label for="wTitle">Case title</label><input id="wTitle" placeholder="Ortega v. …" required></div>
