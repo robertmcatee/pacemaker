@@ -349,6 +349,7 @@ function renderWatchlist(rows) {
         <td>${esc(c.lastLook || '—')}</td>
         <td><button class="ghost" data-ecf="${i}">CM/ECF ↗</button>
           <button class="ghost" data-copy="${i}">Copy №</button>
+          <button class="ghost" data-recap="${i}" title="Search this case in the RECAP archive on CourtListener">RECAP search ↗</button>
           ${c.changed ? `<button class="ghost" data-seen="${i}">Mark seen</button>` : ''}
           <button class="ghost" data-unwatch="${i}">Remove</button></td></tr>`).join('') + '</table>'
     : '<p class="empty">No watched cases yet. Add one below, or from a search result.</p>';
@@ -359,6 +360,9 @@ function renderWatchlist(rows) {
   }));
   document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
     copyText(rows[+b.dataset.copy].caseNumber, b, 'Copy №');
+  }));
+  document.querySelectorAll('[data-recap]').forEach(b => b.addEventListener('click', () => {
+    window.open(recapUrl(rows[+b.dataset.recap].caseNumber), '_blank');
   }));
   document.querySelectorAll('[data-seen]').forEach(b => b.addEventListener('click', async () => {
     if (DEMO) { rows[+b.dataset.seen].changed = false; renderWatchlist(rows); renderAttention(); return; }
@@ -414,8 +418,11 @@ function renderSearchResults(rows) {
   lastSearchRows = rows || [];
   document.getElementById('searchResults').innerHTML = rows && rows.length
     ? '<table><tr><th>Case</th><th>Court</th><th>Filed</th><th>Status</th><th></th></tr>' +
-      rows.map((r, i) => `<tr><td><strong>${esc(r.title)}</strong><br>${esc(r.caseNumber)}</td><td>${esc(r.court)}</td><td>${esc(r.filed)}</td><td>${esc(r.status)}</td><td><button class="ghost" data-watch="${i}">Watch</button></td></tr>`).join('') + '</table>'
+      rows.map((r, i) => `<tr><td><strong>${esc(r.title)}</strong><br>${esc(r.caseNumber)}</td><td>${esc(r.court)}</td><td>${esc(r.filed)}</td><td>${esc(r.status)}</td><td><button class="ghost" data-watch="${i}">Watch</button> <button class="ghost" data-recap-result="${i}" title="Search this case in the RECAP archive on CourtListener">RECAP search ↗</button></td></tr>`).join('') + '</table>'
     : '<p class="empty">No matches.</p>';
+  document.querySelectorAll('[data-recap-result]').forEach(b => b.addEventListener('click', () => {
+    window.open(recapUrl(lastSearchRows[+b.dataset.recapResult].caseNumber), '_blank');
+  }));
   document.querySelectorAll('[data-watch]').forEach(b => b.addEventListener('click', async () => {
     const r = lastSearchRows[+b.dataset.watch];
     const entry = { court: (r.court || '').toUpperCase(), caseNumber: r.caseNumber, title: r.title };
@@ -429,6 +436,13 @@ function renderSearchResults(rows) {
 
 /* ---------------- CM/ECF doors and the attention strip ---------------- */
 function ecfUrl(court) { return 'https://ecf.' + String(court || 'txwd').toLowerCase() + '.uscourts.gov/'; }
+function recapUrl(caseNumber) {
+  /* RECAP (CourtListener) holds only what someone has already pulled
+     from PACER, so this is a search link, not a docket link: it opens
+     CourtListener's RECAP search (type=r) prefilled with the case
+     number, and a case may simply not be there. */
+  return 'https://www.courtlistener.com/?q=' + encodeURIComponent(caseNumber || '') + '&type=r';
+}
 function courtSite(court) { return 'https://www.' + String(court || 'txwd').toLowerCase() + '.uscourts.gov/'; }
 function copyText(text, btn, restoreLabel) {
   const done = () => { if (btn) { btn.textContent = 'Copied ✓'; setTimeout(() => { btn.textContent = restoreLabel; }, 1600); } };
