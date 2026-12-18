@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pacemaker — PACER Dashboard</title>
+<style>
+  /* Solarized-inspired palette, matching robertmcatee.net/funding */
+  :root{
+    --base3:#fdf6e3; --base2:#eee8d5; --base1:#93a1a1; --base0:#839496;
+    --base00:#657b83; --base01:#586e75; --base02:#073642; --base03:#002b36;
+    --yellow:#b58900; --orange:#cb4b16; --red:#dc322f; --magenta:#d33682;
+    --violet:#6c71c4; --blue:#268bd2; --cyan:#2aa198; --green:#859900;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Georgia,'Times New Roman',serif;background:var(--base3);color:var(--base02)}
+  header{background:var(--base03);color:var(--base2);padding:1.1rem 1.5rem}
+  header h1{margin:0;font-size:1.7rem;letter-spacing:.02em}
+  header h1 .accent{color:var(--cyan)}
+  header p{margin:.25rem 0 0;color:var(--base1);font-size:.95rem}
+  #demoBanner{display:none;background:var(--yellow);color:var(--base03);
+    padding:.45rem 1.5rem;font-size:.9rem;font-family:Helvetica,Arial,sans-serif}
+  main{max-width:1080px;margin:0 auto;padding:1.25rem 1rem 3rem;
+    display:grid;grid-template-columns:1fr 1fr;gap:1.25rem}
+  @media (max-width:820px){main{grid-template-columns:1fr}}
+  section.panel{background:#fffdf4;border:1px solid var(--base2);border-top:4px solid var(--blue);
+    border-radius:6px;padding:1rem 1.15rem 1.15rem;box-shadow:0 1px 3px rgba(7,54,66,.08)}
+  section.panel h2{margin:.1rem 0 .7rem;font-size:1.15rem;color:var(--base03)}
+  section.panel h2 .sub{font-size:.8rem;color:var(--base00);font-weight:normal}
+  .wide{grid-column:1 / -1}
+  label{display:block;font-size:.82rem;color:var(--base01);margin:.55rem 0 .2rem;
+    font-family:Helvetica,Arial,sans-serif}
+  input,select{width:100%;padding:.5rem .6rem;border:1px solid var(--base1);border-radius:4px;
+    background:#fff;font-size:.95rem;color:var(--base02)}
+  button{margin-top:.8rem;background:var(--blue);color:#fff;border:0;border-radius:4px;
+    padding:.55rem 1.1rem;font-size:.95rem;cursor:pointer}
+  button:hover{background:var(--cyan)}
+  button.ghost{background:transparent;color:var(--blue);border:1px solid var(--blue);padding:.3rem .7rem;font-size:.82rem;margin-top:0}
+  .msg{font-size:.88rem;margin-top:.6rem;min-height:1.1em}
+  .msg.err{color:var(--red)} .msg.ok{color:var(--green)}
+  table{width:100%;border-collapse:collapse;font-size:.92rem}
+  th,td{text-align:left;padding:.4rem .35rem;border-bottom:1px solid var(--base2);vertical-align:top}
+  th{font-family:Helvetica,Arial,sans-serif;font-size:.75rem;text-transform:uppercase;
+    letter-spacing:.05em;color:var(--base00)}
+  .badge{display:inline-block;background:var(--orange);color:#fff;border-radius:9px;
+    font-size:.7rem;padding:.08rem .5rem;font-family:Helvetica,Arial,sans-serif;margin-left:.4rem}
+  .badge.closed{background:var(--base0)} .badge.new{background:var(--red)}
+  .meter{height:16px;background:var(--base2);border-radius:8px;overflow:hidden;margin:.5rem 0}
+  .meter > div{height:100%;background:var(--cyan)}
+  .fees{font-size:.92rem} .fees .big{font-size:1.35rem;color:var(--base03)}
+  .note{font-size:.82rem;color:var(--base00);margin-top:.5rem}
+  .opinion{border-bottom:1px solid var(--base2);padding:.55rem 0}
+  .opinion:last-child{border-bottom:0}
+  .opinion .meta{font-size:.8rem;color:var(--base00);font-family:Helvetica,Arial,sans-serif}
+  .opinion a{color:var(--blue);text-decoration:none} .opinion a:hover{text-decoration:underline}
+  .empty{color:var(--base00);font-size:.9rem;font-style:italic}
+  footer{max-width:1080px;margin:0 auto;padding:0 1rem 2rem;color:var(--base00);font-size:.82rem}
+</style>
+</head>
+<body>
+<header>
+  <h1>Pacemaker <span class="accent">· PACER Dashboard</span></h1>
+  <p>Your cases, deadlines, and PACER spend — without the PACER website.</p>
+</header>
+<div id="demoBanner">Demo mode — sample data only. No PACER account is connected and nothing is billed.</div>
+
+<main>
+  <!-- (a) Login -->
+  <section class="panel" id="loginPanel">
+    <h2>Sign in to PACER</h2>
+    <form id="loginForm">
+      <label for="username">PACER username</label>
+      <input id="username" name="username" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <label for="otp">One-time passcode (if your account uses MFA)</label>
+      <input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code">
+      <button type="submit">Sign in</button>
+      <div class="msg" id="loginMsg"></div>
+    </form>
+    <p class="note">Your password goes to the Pacemaker worker, which exchanges it with
+      PACER’s login service for a session token. The password is never stored or logged;
+      only the token is kept, server-side.</p>
+  </section>
+
+  <!-- (e) Fee meter -->
+  <section class="panel" id="feePanel">
+    <h2>Fee meter <span class="sub" id="feeQuarter"></span></h2>
+    <div class="fees"><span class="big" id="feeUsed">$0.00</span> of
+      <span id="feeCap">$30.00</span> quarterly waiver used</div>
+    <div class="meter"><div id="feeBar" style="width:0%"></div></div>
+    <div class="fees" id="feeHeadroom"></div>
+    <p class="note">PACER charges $0.10 per page; fees are waived when the quarter’s total
+      is $30 or less. On <strong>January 1, 2027</strong> the rate rises to $0.12 per page
+      and the waiver threshold to $40.</p>
+    <div id="feeLog"></div>
+  </section>
+
+  <!-- (b) Search -->
+  <section class="panel wide" id="searchPanel">
+    <h2>Search federal cases <span class="sub">PACER Case Locator — all courts</span></h2>
+    <form id="searchForm">
+      <div style="display:grid;grid-template-columns:160px 1fr auto;gap:.6rem;align-items:end">
+        <div>
+          <label for="searchType">Search by</label>
+          <select id="searchType">
+            <option value="party">Party name</option>
+            <option value="case">Case number</option>
+          </select>
+        </div>
+        <div>
+          <label for="searchQuery">Name or case number (e.g. 5:26-cv-01861)</label>
+          <input id="searchQuery" required>
+        </div>
+        <button type="submit" style="margin-top:0">Search</button>
+      </div>
+      <div class="msg" id="searchMsg"></div>
+    </form>
+    <div id="searchResults"></div>
+    <p class="note">Searches bill to your PACER account at $0.10 per results page, even when
+      nothing matches — the fee meter above keeps the running total.</p>
+  </section>
+
+  <!-- (c) Watchlist -->
+  <section class="panel wide" id="watchPanel">
+    <h2>Watched cases</h2>
+    <div id="watchList"></div>
+    <form id="watchForm" style="display:grid;grid-template-columns:110px 170px 1fr auto;gap:.6rem;align-items:end">
+      <div><label for="wCourt">Court</label><input id="wCourt" placeholder="TXWD" required></div>
+      <div><label for="wCase">Case number</label><input id="wCase" placeholder="5:26-cv-01861" required></div>
+      <div><label for="wTitle">Case title</label><input id="wTitle" placeholder="Ortega v. …" required></div>
+      <button type="submit" style="margin-top:0">Watch</button>
+    </form>
+    <div class="msg" id="watchMsg"></div>
+  </section>
+
+  <!-- (d) Deadlines -->
+  <section class="panel" id="deadlinePanel">
+    <h2>Deadlines <span class="sub">next 30 days</span></h2>
+    <div id="deadlineList"></div>
+  </section>
+
+  <!-- (f) Opinions -->
+  <section class="panel" id="opinionPanel">
+    <h2>Written opinions <span class="sub">San Antonio division, civil</span></h2>
+    <div id="opinionList"></div>
+  </section>
+</main>
+
+<footer>Pacemaker is a personal dashboard. It reads PACER through the judiciary’s official
+  Authentication and Case Locator APIs; docket sheets and documents still open in each court’s
+  CM/ECF. Not affiliated with the Administrative Office of the U.S. Courts.</footer>
+
+<script>
+'use strict';
+/* ============================================================
+   CONFIG — set this to the deployed Worker URL after
+   `wrangler deploy` (see README.md). All API calls go there.
+   ============================================================ */
+const WORKER_BASE = 'https://pacemaker.robertmcatee.workers.dev';
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+if (DEMO) document.getElementById('demoBanner').style.display = 'block';
+
+const api = (path, opts={}) => fetch(WORKER_BASE + path, {
+  credentials: 'include',
+  headers: {'Content-Type': 'application/json'},
+  ...opts,
+}).then(async r => { const d = await r.json().catch(()=>({})); if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status)); return d; });
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ---------------- demo data ---------------- */
+const demoData = {
+  fees: { quarter: 'Q4 2026', used: 0.50, cap: 30.00, log: [
+    { date: '2026-12-17', description: 'Case summary — Ortega v. Millennium Funding (Query)', pages: 1, amount: 0.10 },
+    { date: '2026-12-17', description: 'Docket sheet — Ortega v. Millennium Funding', pages: 4, amount: 0.40 },
+  ]},
+  watchlist: [
+    { court: 'TXWD', caseNumber: '5:26-cv-01861', title: 'Ortega v. Millennium Funding Source LLC',
+      judge: 'Xavier Rodriguez', status: 'Closed 12/15/2026', changed: false,
+      lastLook: '2026-12-17', entries: 31,
+      keyDate: 'Settlement-enforcement jurisdiction ends 2028-07-17' },
+  ],
+  deadlines: [
+    { date: '2028-07-17', label: 'Ortega v. Millennium Funding — settlement-enforcement jurisdiction ends', within30: false },
+  ],
+  opinions: [
+    { date: '2026-12-07', title: 'Clark v. Chuy’s Opco, Inc.', cite: '5:26-cv-01820, TXWD',
+      judge: 'Judge Fred Biery', summary: 'Order adopting report and recommendation on motion to remand; other personal injury (removed).',
+      url: 'https://www.govinfo.gov/app/details/USCOURTS-txwd-5_26-cv-01820/USCOURTS-txwd-5_26-cv-01820-1' },
+    { date: '2026-11-14', title: 'G&G Closed Circuit Events, LLC v. Flores', cite: '5:26-cv-02624, TXWD',
+      judge: 'Judge Xavier Rodriguez', summary: 'Default judgment; cable/satellite TV, 47 U.S.C. § 605.',
+      url: 'https://www.govinfo.gov/app/details/USCOURTS-txwd-5_26-cv-02624/USCOURTS-txwd-5_26-cv-02624-0/context' },
+    { date: '2026-11-02', title: 'Albert v. U.S. Department of the Army', cite: '5:25-cv-01673, TXWD',
+      judge: 'Judge Jason K. Pulliam', summary: 'Order adopting report and recommendation; FOIA, 5 U.S.C. § 552.',
+      url: 'https://www.govinfo.gov/app/details/USCOURTS-txwd-5_25-cv-01673/USCOURTS-txwd-5_25-cv-01673-1' },
+  ],
+  searchResults: [
+    { court: 'TXWD', caseNumber: '5:26-cv-01861', title: 'Ortega v. Millennium Funding Source LLC',
+      filed: '03/16/2026', status: 'Terminated 12/15/2026' },
+  ],
+};
+
+/* ---------------- rendering ---------------- */
+function renderFees(f) {
+  document.getElementById('feeQuarter').textContent = '— ' + f.quarter;
+  document.getElementById('feeUsed').textContent = '$' + f.used.toFixed(2);
+  document.getElementById('feeCap').textContent = '$' + f.cap.toFixed(2);
+  document.getElementById('feeBar').style.width = Math.min(100, 100 * f.used / f.cap) + '%';
+  document.getElementById('feeHeadroom').textContent =
+    f.used <= f.cap ? ('$' + (f.cap - f.used).toFixed(2) + ' of headroom before anything is owed.')
+                    : ('$' + (f.used - f.cap).toFixed(2) + ' over the waiver — this amount will be billed.');
+  document.getElementById('feeLog').innerHTML = f.log && f.log.length
+    ? '<table><tr><th>Date</th><th>Charge</th><th>Pages</th><th>Amount</th></tr>' +
+      f.log.map(e => `<tr><td>${esc(e.date)}</td><td>${esc(e.description)}</td><td>${e.pages}</td><td>$${e.amount.toFixed(2)}</td></tr>`).join('') + '</table>'
+    : '<p class="empty">No charges logged this quarter.</p>';
+}
+
+function renderWatchlist(rows) {
+  document.getElementById('watchList').innerHTML = rows && rows.length
+    ? '<table><tr><th>Case</th><th>Court</th><th>Status</th><th>Last look</th><th></th></tr>' +
+      rows.map((c, i) => `<tr>
+        <td><strong>${esc(c.title)}</strong><br>${esc(c.caseNumber)}${c.judge ? ' · ' + esc(c.judge) : ''}
+          ${c.changed ? '<span class="badge new">new since last look</span>' : ''}
+          ${c.keyDate ? '<br><span style="font-size:.85rem;color:var(--base00)">' + esc(c.keyDate) + '</span>' : ''}</td>
+        <td>${esc(c.court)}</td>
+        <td>${esc(c.status)}${/closed|terminated/i.test(c.status||'') ? '<span class="badge closed">closed</span>' : ''}</td>
+        <td>${esc(c.lastLook || '—')}</td>
+        <td>${c.changed ? `<button class="ghost" data-seen="${i}">Mark seen</button>` : ''}</td></tr>`).join('') + '</table>'
+    : '<p class="empty">No watched cases yet. Add one below, or from a search result.</p>';
+  document.querySelectorAll('[data-seen]').forEach(b => b.addEventListener('click', async () => {
+    if (DEMO) { rows[+b.dataset.seen].changed = false; renderWatchlist(rows); return; }
+    await api('/api/watchlist/seen', { method: 'POST', body: JSON.stringify(rows[+b.dataset.seen]) });
+    loadWatchlist();
+  }));
+}
+
+function renderDeadlines(rows) {
+  document.getElementById('deadlineList').innerHTML = rows && rows.length
+    ? '<table><tr><th>Date</th><th>Item</th></tr>' +
+      rows.map(d => `<tr><td>${esc(d.date)}${d.within30 ? '<span class="badge">≤30 days</span>' : ''}</td><td>${esc(d.label)}</td></tr>`).join('') + '</table>'
+    : '<p class="empty">Nothing due in the next 30 days.</p>';
+}
+
+function renderOpinions(rows) {
+  document.getElementById('opinionList').innerHTML = rows && rows.length
+    ? rows.map(o => `<div class="opinion"><a href="${esc(o.url)}" target="_blank" rel="noopener"><strong>${esc(o.title)}</strong></a>
+        <div class="meta">${esc(o.date)} · ${esc(o.cite)} · ${esc(o.judge)}</div>
+        <div>${esc(o.summary)}</div></div>`).join('')
+    : '<p class="empty">No opinions in the stream yet.</p>';
+}
+
+function renderSearchResults(rows) {
+  document.getElementById('searchResults').innerHTML = rows && rows.length
+    ? '<table><tr><th>Case</th><th>Court</th><th>Filed</th><th>Status</th></tr>' +
+      rows.map(r => `<tr><td><strong>${esc(r.title)}</strong><br>${esc(r.caseNumber)}</td><td>${esc(r.court)}</td><td>${esc(r.filed)}</td><td>${esc(r.status)}</td></tr>`).join('') + '</table>'
+    : '<p class="empty">No matches.</p>';
+}
+
+/* ---------------- loading ---------------- */
+async function loadFees()      { renderFees(DEMO ? demoData.fees : await api('/api/fees')); }
+async function loadWatchlist() { renderWatchlist(DEMO ? demoData.watchlist : (await api('/api/watchlist')).cases); }
+async function loadDeadlines() { renderDeadlines(DEMO ? demoData.deadlines : (await api('/api/deadlines')).deadlines); }
+async function loadOpinions()  { renderOpinions(DEMO ? demoData.opinions : (await api('/api/opinions')).opinions); }
+async function loadAll() {
+  for (const fn of [loadFees, loadWatchlist, loadDeadlines, loadOpinions]) {
+    try { await fn(); } catch (e) { /* panel stays empty until sign-in */ }
+  }
+}
+
+/* ---------------- actions ---------------- */
+document.getElementById('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = document.getElementById('loginMsg');
+  msg.className = 'msg'; msg.textContent = 'Signing in…';
+  if (DEMO) { msg.className = 'msg ok'; msg.textContent = 'Demo mode: sign-in simulated. Panels below show sample data.'; return; }
+  try {
+    const body = { username: username.value, password: password.value, otp: otp.value || undefined };
+    await api('/api/login', { method: 'POST', body: JSON.stringify(body) });
+    msg.className = 'msg ok'; msg.textContent = 'Signed in. Your PACER session is held by the worker.';
+    password.value = ''; otp.value = '';
+    loadAll();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = 'Sign-in failed: ' + err.message; }
+});
+
+document.getElementById('searchForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = document.getElementById('searchMsg');
+  msg.className = 'msg'; msg.textContent = 'Searching…';
+  try {
+    const rows = DEMO ? demoData.searchResults
+      : (await api('/api/search', { method: 'POST', body: JSON.stringify({ type: searchType.value, query: searchQuery.value }) })).results;
+    renderSearchResults(rows); msg.textContent = '';
+    if (!DEMO) loadFees();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = 'Search failed: ' + err.message; }
+});
+
+document.getElementById('watchForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = document.getElementById('watchMsg');
+  const entry = { court: wCourt.value.trim(), caseNumber: wCase.value.trim(), title: wTitle.value.trim() };
+  try {
+    if (DEMO) { demoData.watchlist.push({ ...entry, status: 'Open', lastLook: '—', changed: false }); renderWatchlist(demoData.watchlist); }
+    else { await api('/api/watchlist', { method: 'POST', body: JSON.stringify(entry) }); loadWatchlist(); }
+    msg.className = 'msg ok'; msg.textContent = 'Watching ' + entry.caseNumber + '.';
+    e.target.reset();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+});
+
+loadAll();
+</script>
+</body>
+</html>

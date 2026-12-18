@@ -1,0 +1,424 @@
+/* ============================================================
+   Pacemaker — Cloudflare Worker (free tier)
+   The only backend for the Pacemaker dashboard.
+
+   What it does:
+   - Exchanges a PACER username/password (+ one-time passcode)
+     for a nextGenCSO session token via the official PACER
+     Authentication API. The password is used once, in memory,
+     and is NEVER stored, logged, or returned.
+   - Keeps the token server-side in KV, keyed by a random
+     session id handed to the browser as an HttpOnly cookie.
+   - Runs PACER Case Locator (PCL) searches with that token and
+     logs every billed page to a per-quarter fee log in KV.
+   - Holds the watchlist, deadlines, and opinions stream in KV.
+   - On a cron schedule, re-checks watched cases while a stored
+     token is still valid and flags the ones that changed.
+
+   PACER endpoints and field names follow the official guides:
+   - PACER Authentication API User Guide (April 2025)
+   - PACER Case Locator (PCL) API User Guide
+   Anything about those external schemas that could not be
+   verified from the guides is isolated in the ADAPTER section
+   below so it can be corrected in exactly one place.
+   ============================================================ */
+
+const ALLOWED_ORIGIN = 'https://robertmcatee.net';
+const SESSION_COOKIE = 'pm_session';
+const SESSION_TTL_SECONDS = 60 * 60 * 8; // token kept at most 8h; PACER may expire it sooner
+
+/* PACER pricing: $0.10/page through 2026-12-31; $0.12/page from 2027-01-01. */
+function pageRate(date = new Date()) {
+  return date >= new Date('2027-01-01T00:00:00Z') ? 0.12 : 0.10;
+}
+function waiverCap(date = new Date()) {
+  return date >= new Date('2027-01-01T00:00:00Z') ? 40.00 : 30.00;
+}
+function quarterLabel(date = new Date()) {
+  return 'Q' + (Math.floor(date.getUTCMonth() / 3) + 1) + ' ' + date.getUTCFullYear();
+}
+function quarterKey(date = new Date()) {
+  return date.getUTCFullYear() + '-Q' + (Math.floor(date.getUTCMonth() / 3) + 1);
+}
+
+/* ============================================================
+   ADAPTER — PACER Authentication API + PCL API schema.
+   Everything uncertain about the judiciary's wire format lives
+   here and nowhere else.
+
+   Auth (per the Authentication API guide):
+     POST https://pacer.login.uscourts.gov/services/cso-auth
+     JSON body: { loginId, password, otpCode? , redactFlag? }
+     200 response JSON contains the token in `nextGenCSO`.
+   UNCERTAIN: the exact body field for the one-time passcode is
+   documented as an optional OTP field; "otpCode" is the name
+   used in the guide's JSON example. If MFA logins fail, check
+   this field name first.
+
+   PCL (per the PCL API user guide):
+     Base: https://pcl.uscourts.gov/pcl-public-api/rest/
+     POST /cases/find    — case search
+     POST /parties/find  — party search
+     Header: X-NEXT-GEN-CSO: <token>
+     JSON criteria body; results paged at 54 per page.
+   UNCERTAIN: the precise criteria field names and the exact
+   response envelope. pclFind() sends a criteria object built
+   by buildCaseCriteria()/buildPartyCriteria() and normalizes
+   whatever comes back through normalizePclResults(), which
+   tolerates the documented shapes (a top-level array, or an
+   object carrying the rows under `content` / `cases` /
+   `parties` / `results`). Verify both against the current
+   PCL API user guide before first production use.
+   ============================================================ */
+const PACER_AUTH_URL = 'https://pacer.login.uscourts.gov/services/cso-auth';
+const PCL_BASE = 'https://pcl.uscourts.gov/pcl-public-api/rest';
+const PCL_PAGE_SIZE = 54;
+
+async function pacerAuthenticate({ username, password, otp }) {
+  const body = { loginId: username, password };
+  if (otp) body.otpCode = otp;
+  const res = await fetch(PACER_AUTH_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error('PACER login rejected (HTTP ' + res.status + ')');
+  const data = await res.json().catch(() => ({}));
+  const token = data.nextGenCSO || data.token;
+  if (!token) throw new Error('PACER login returned no session token');
+  return token;
+}
+
+function buildCaseCriteria(query) {
+  // Case-number search. A case number looks like 5:26-cv-01861:
+  // office/division : year - type - sequence.
+  const m = String(query).trim().match(/^(?:(\d+):)?(\d{2})-([a-z]+)-(\d+)$/i);
+  if (m) {
+    return {
+      caseNumberFull: String(query).trim(),
+      caseYear: parseInt(m[2], 10),
+      caseType: m[3].toLowerCase(),
+      caseNumber: parseInt(m[4], 10),
+    };
+  }
+  return { caseTitle: String(query).trim() };
+}
+
+function buildPartyCriteria(query) {
+  const parts = String(query).trim().split(/\s+/);
+  const criteria = { lastName: parts[0] };
+  if (parts.length > 1) criteria.firstName = parts.slice(1).join(' ');
+  criteria.partyName = String(query).trim();
+  return criteria;
+}
+
+function normalizePclResults(data) {
+  const rows = Array.isArray(data) ? data
+    : (data.content || data.cases || data.parties || data.results || []);
+  return rows.map(r => ({
+    court: r.courtId || r.court || '',
+    caseNumber: r.caseNumberFull || r.caseNumber || '',
+    title: r.caseTitle || r.partyName || r.title || '',
+    filed: r.dateFiled || r.filedDate || '',
+    status: r.dateTerminated ? ('Terminated ' + r.dateTerminated) : (r.caseStatus || 'Open'),
+    raw: r,
+  }));
+}
+
+async function pclFind(token, kind, criteria) {
+  const path = kind === 'party' ? '/parties/find' : '/cases/find';
+  const res = await fetch(PCL_BASE + path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-NEXT-GEN-CSO': token,
+    },
+    body: JSON.stringify(criteria),
+  });
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error('PACER session expired — sign in again');
+    err.code = 'SESSION_EXPIRED';
+    throw err;
+  }
+  if (!res.ok) throw new Error('PCL search failed (HTTP ' + res.status + ')');
+  const data = await res.json().catch(() => ({}));
+  const results = normalizePclResults(data);
+  /* PCL bills per page of results (54/page), and bills even when
+     nothing matches, so a search always costs at least one page. */
+  const total = typeof data.totalElements === 'number' ? data.totalElements
+    : (typeof data.totalPages === 'number' ? data.totalPages * PCL_PAGE_SIZE : results.length);
+  const pages = Math.max(1, Math.ceil(total / PCL_PAGE_SIZE));
+  return { results, pages };
+}
+
+/* ============================================================
+   KV layout (single namespace, binding WATCHLIST):
+     session:<id>        -> { token, username, createdAt }   (TTL)
+     latestSession       -> session id of the most recent login
+     watchlist           -> [ { court, caseNumber, title, ... } ]
+     deadlines           -> [ { date, label } ]
+     opinions            -> [ { date, title, cite, judge, summary, url } ]
+     fees:<YYYY-Qn>      -> [ { ts, description, pages, amount } ]
+     cronStatus          -> { lastRun, checked, changed, note }
+   ============================================================ */
+
+function corsHeaders(request) {
+  const origin = request.headers.get('Origin') || '';
+  const headers = { 'Vary': 'Origin' };
+  if (origin === ALLOWED_ORIGIN) {
+    headers['Access-Control-Allow-Origin'] = ALLOWED_ORIGIN;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+  }
+  return headers;
+}
+
+function json(request, data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...corsHeaders(request), ...extraHeaders },
+  });
+}
+
+function sessionIdFrom(request) {
+  const cookie = request.headers.get('Cookie') || '';
+  const m = cookie.match(new RegExp('(?:^|;\\s*)' + SESSION_COOKIE + '=([a-f0-9-]{36})'));
+  return m ? m[1] : null;
+}
+
+async function getSession(env, request) {
+  const id = sessionIdFrom(request);
+  if (!id) return null;
+  const raw = await env.WATCHLIST.get('session:' + id);
+  return raw ? { id, ...JSON.parse(raw) } : null;
+}
+
+async function requireToken(env, request) {
+  const s = await getSession(env, request);
+  if (!s) throw new Error('Not signed in');
+  return s;
+}
+
+async function logFee(env, description, pages) {
+  const now = new Date();
+  const key = 'fees:' + quarterKey(now);
+  const log = JSON.parse((await env.WATCHLIST.get(key)) || '[]');
+  log.push({ ts: now.toISOString(), description, pages, amount: +(pages * pageRate(now)).toFixed(2) });
+  await env.WATCHLIST.put(key, JSON.stringify(log));
+}
+
+async function feeSummary(env) {
+  const now = new Date();
+  const log = JSON.parse((await env.WATCHLIST.get('fees:' + quarterKey(now))) || '[]');
+  const used = log.reduce((sum, e) => sum + e.amount, 0);
+  return {
+    quarter: quarterLabel(now),
+    used: +used.toFixed(2),
+    cap: waiverCap(now),
+    log: log.map(e => ({ date: e.ts.slice(0, 10), description: e.description, pages: e.pages, amount: e.amount })),
+  };
+}
+
+async function getList(env, key) {
+  return JSON.parse((await env.WATCHLIST.get(key)) || '[]');
+}
+async function putList(env, key, list) {
+  await env.WATCHLIST.put(key, JSON.stringify(list));
+}
+
+/* A cheap fingerprint of the fields an attorney would notice
+   changing: status/termination and title. */
+function caseFingerprint(normalized) {
+  return [normalized.caseNumber, normalized.title, normalized.status].join('|');
+}
+
+/* ---------------- route handlers ---------------- */
+
+async function handleLogin(env, request) {
+  const { username, password, otp } = await request.json().catch(() => ({}));
+  if (!username || !password) return json(request, { error: 'Username and password are required' }, 400);
+  let token;
+  try {
+    token = await pacerAuthenticate({ username, password, otp });
+  } catch (e) {
+    return json(request, { error: e.message }, 401);
+  }
+  // Password is dropped here — only the token is stored.
+  const id = crypto.randomUUID();
+  await env.WATCHLIST.put('session:' + id, JSON.stringify({ token, username, createdAt: Date.now() }),
+    { expirationTtl: SESSION_TTL_SECONDS });
+  await env.WATCHLIST.put('latestSession', id, { expirationTtl: SESSION_TTL_SECONDS });
+  const cookie = SESSION_COOKIE + '=' + id + '; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=' + SESSION_TTL_SECONDS;
+  return json(request, { ok: true, username }, 200, { 'Set-Cookie': cookie });
+}
+
+async function handleLogout(env, request) {
+  const id = sessionIdFrom(request);
+  if (id) await env.WATCHLIST.delete('session:' + id);
+  const cookie = SESSION_COOKIE + '=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0';
+  return json(request, { ok: true }, 200, { 'Set-Cookie': cookie });
+}
+
+async function handleSearch(env, request) {
+  let session;
+  try { session = await requireToken(env, request); }
+  catch (e) { return json(request, { error: e.message }, 401); }
+  const { type, query } = await request.json().catch(() => ({}));
+  if (!query) return json(request, { error: 'Empty search' }, 400);
+  const kind = type === 'party' ? 'party' : 'case';
+  const criteria = kind === 'party' ? buildPartyCriteria(query) : buildCaseCriteria(query);
+  try {
+    const { results, pages } = await pclFind(session.token, kind, criteria);
+    await logFee(env, (kind === 'party' ? 'Party search — ' : 'Case search — ') + query, pages);
+    return json(request, { results, pagesBilled: pages });
+  } catch (e) {
+    return json(request, { error: e.message }, e.code === 'SESSION_EXPIRED' ? 401 : 502);
+  }
+}
+
+async function handleWatchlistGet(env, request) {
+  return json(request, { cases: await getList(env, 'watchlist') });
+}
+
+async function handleWatchlistPost(env, request) {
+  const entry = await request.json().catch(() => ({}));
+  if (!entry.caseNumber || !entry.title) return json(request, { error: 'Case number and title are required' }, 400);
+  const list = await getList(env, 'watchlist');
+  const existing = list.find(c => c.caseNumber === entry.caseNumber && c.court === entry.court);
+  if (!existing) {
+    list.push({
+      court: entry.court || '', caseNumber: entry.caseNumber, title: entry.title,
+      judge: entry.judge || '', status: entry.status || 'Open',
+      changed: false, lastLook: null, fingerprint: null, keyDate: entry.keyDate || '',
+    });
+    await putList(env, 'watchlist', list);
+  }
+  return json(request, { ok: true, cases: list });
+}
+
+async function handleWatchlistSeen(env, request) {
+  const { caseNumber, court } = await request.json().catch(() => ({}));
+  const list = await getList(env, 'watchlist');
+  for (const c of list) {
+    if (c.caseNumber === caseNumber && c.court === court) {
+      c.changed = false;
+      c.lastLook = new Date().toISOString().slice(0, 10);
+    }
+  }
+  await putList(env, 'watchlist', list);
+  return json(request, { ok: true, cases: list });
+}
+
+async function handleDeadlines(env, request) {
+  if (request.method === 'POST') {
+    const entry = await request.json().catch(() => ({}));
+    if (!entry.date || !entry.label) return json(request, { error: 'Date and label are required' }, 400);
+    const list = await getList(env, 'deadlines');
+    list.push({ date: entry.date, label: entry.label });
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    await putList(env, 'deadlines', list);
+    return json(request, { ok: true, deadlines: await withFlags(list) });
+  }
+  return json(request, { deadlines: await withFlags(await getList(env, 'deadlines')) });
+}
+
+function withFlags(list) {
+  const now = Date.now();
+  const in30 = 30 * 24 * 60 * 60 * 1000;
+  return list.map(d => ({ ...d, within30: (new Date(d.date + 'T23:59:59Z') - now) <= in30 && new Date(d.date + 'T23:59:59Z') >= now }));
+}
+
+async function handleOpinions(env, request) {
+  if (request.method === 'POST') {
+    const entry = await request.json().catch(() => ({}));
+    if (!entry.title) return json(request, { error: 'Title is required' }, 400);
+    const list = await getList(env, 'opinions');
+    if (!list.some(o => o.cite === entry.cite && o.title === entry.title)) {
+      list.unshift(entry);
+      await putList(env, 'opinions', list.slice(0, 100));
+    }
+    return json(request, { ok: true, opinions: list });
+  }
+  return json(request, { opinions: await getList(env, 'opinions') });
+}
+
+/* ---------------- cron ----------------
+   Re-checks watched cases with the most recent login's token.
+   PACER tokens expire and cannot be refreshed without the
+   user's password + a fresh one-time passcode, so when no
+   valid token exists the run records that and stops — it never
+   stores credentials to re-login on its own. */
+async function checkWatchedCases(env) {
+  const status = { lastRun: new Date().toISOString(), checked: 0, changed: 0, note: '' };
+  const sessionId = await env.WATCHLIST.get('latestSession');
+  const raw = sessionId && await env.WATCHLIST.get('session:' + sessionId);
+  if (!raw) {
+    status.note = 'No stored PACER session — sign in to Pacemaker to resume checks.';
+    await env.WATCHLIST.put('cronStatus', JSON.stringify(status));
+    return;
+  }
+  const { token } = JSON.parse(raw);
+  const list = await getList(env, 'watchlist');
+  for (const c of list) {
+    try {
+      const { results, pages } = await pclFind(token, 'case', buildCaseCriteria(c.caseNumber));
+      await logFee(env, 'Scheduled re-check — ' + c.caseNumber, pages);
+      status.checked++;
+      const match = results.find(r => r.caseNumber === c.caseNumber) || results[0];
+      if (match) {
+        const fp = caseFingerprint(match);
+        if (c.fingerprint && c.fingerprint !== fp) {
+          c.changed = true;
+          c.status = match.status;
+          c.title = match.title || c.title;
+          status.changed++;
+        }
+        c.fingerprint = fp;
+      }
+    } catch (e) {
+      if (e.code === 'SESSION_EXPIRED') { status.note = 'Stored PACER session expired.'; break; }
+      status.note = 'Check failed for ' + c.caseNumber + ': ' + e.message;
+    }
+  }
+  await putList(env, 'watchlist', list);
+  await env.WATCHLIST.put('cronStatus', JSON.stringify(status));
+}
+
+/* ---------------- entry points ---------------- */
+
+export default {
+  async fetch(request, env) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+    const url = new URL(request.url);
+    try {
+      switch (url.pathname) {
+        case '/api/login':    return await handleLogin(env, request);
+        case '/api/logout':   return await handleLogout(env, request);
+        case '/api/search':   return await handleSearch(env, request);
+        case '/api/fees':     return json(request, await feeSummary(env));
+        case '/api/opinions': return await handleOpinions(env, request);
+        case '/api/deadlines':return await handleDeadlines(env, request);
+        case '/api/watchlist':
+          return request.method === 'POST' ? await handleWatchlistPost(env, request)
+                                           : await handleWatchlistGet(env, request);
+        case '/api/watchlist/seen': return await handleWatchlistSeen(env, request);
+        case '/api/status': {
+          const cron = JSON.parse((await env.WATCHLIST.get('cronStatus')) || 'null');
+          return json(request, { ok: true, cron });
+        }
+        default:
+          return json(request, { error: 'Not found' }, 404);
+      }
+    } catch (e) {
+      return json(request, { error: e.message || 'Internal error' }, 500);
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(checkWatchedCases(env));
+  },
+};

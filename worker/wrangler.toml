@@ -1,0 +1,15 @@
+name = "pacemaker"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# KV namespace for sessions, watchlist, deadlines, opinions, and fee logs.
+# Create it once, then replace the id below:
+#   wrangler kv namespace create WATCHLIST
+[[kv_namespaces]]
+binding = "WATCHLIST"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Re-check watched cases every 6 hours (runs only while a stored
+# PACER session token is still valid — see worker.js).
+[triggers]
+crons = ["0 */6 * * *"]
