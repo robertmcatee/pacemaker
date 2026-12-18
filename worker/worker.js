@@ -172,6 +172,7 @@ async function pclFind(token, kind, criteria) {
      watchlist:<user>    -> [ { court, caseNumber, title, ... } ]
      deadlines:<user>    -> [ { date, label } ]
      filinglog:<user>    -> [ { date, court, caseNumber, title, notes } ]
+     footprint:<user>    -> { lastName, firstName, seen: [caseNumber] }
      opinions:<user>     -> [ { date, title, cite, judge, summary, url } ]
      fees:<user>:<YYYY-Qn> -> [ { ts, description, pages, amount } ]
      cronStatus          -> { lastRun, checked, changed, note }
@@ -453,6 +454,28 @@ async function handleFilingLogRemove(env, request) {
   return json(request, { ok: true, entries: list });
 }
 
+/* The "Your cases" footprint: the name the user searches under,
+   and every case number a party search on that name has already
+   shown them, so the next run can badge what is new. A single
+   object per account, not a list — read and replaced whole. */
+async function handleFootprint(env, request) {
+  const s = await getSession(env, request);
+  const key = 'footprint:' + s.username;
+  if (request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const prev = JSON.parse((await env.WATCHLIST.get(key)) || 'null') || {};
+    const fp = {
+      lastName: body.lastName !== undefined ? String(body.lastName) : (prev.lastName || ''),
+      firstName: body.firstName !== undefined ? String(body.firstName) : (prev.firstName || ''),
+      seen: Array.isArray(body.seen) ? [...new Set(body.seen.map(String))].slice(0, 500)
+                                     : (Array.isArray(prev.seen) ? prev.seen : []),
+    };
+    await env.WATCHLIST.put(key, JSON.stringify(fp));
+    return json(request, { ok: true, footprint: fp });
+  }
+  return json(request, { footprint: JSON.parse((await env.WATCHLIST.get(key)) || 'null') });
+}
+
 function withFlags(list) {
   const now = Date.now();
   const in30 = 30 * 24 * 60 * 60 * 1000;
@@ -615,6 +638,7 @@ export default {
         case '/api/deadlines':return await handleDeadlines(env, request);
         case '/api/filinglog': return await handleFilingLog(env, request);
         case '/api/filinglog/remove': return await handleFilingLogRemove(env, request);
+        case '/api/footprint': return await handleFootprint(env, request);
         case '/api/watchlist':
           return request.method === 'POST' ? await handleWatchlistPost(env, request)
                                            : await handleWatchlistGet(env, request);

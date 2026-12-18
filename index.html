@@ -192,6 +192,35 @@
       nothing matches — the fee meter above keeps the running total.</p>
   </section>
 
+  <!-- (b2) Your cases — the party-name footprint -->
+  <section class="panel wide" id="footprintPanel">
+    <h2>Your cases <span class="sub">cases where you appear as a party</span></h2>
+    <p style="margin:.2rem 0 .4rem">PACER publishes no list of your own cases or filings —
+      there is no “my cases” feed anywhere in the system. The closest the Case Locator
+      allows is a party search on your name. Enter your name as it appears in case captions
+      and Pacemaker will find the cases where you appear as a party and offer each one as
+      a watch.</p>
+    <form id="footprintForm">
+      <div class="formgrid-search">
+        <div>
+          <label for="fpLast">Last name</label>
+          <input id="fpLast" required>
+        </div>
+        <div>
+          <label for="fpFirst">First name</label>
+          <input id="fpFirst">
+        </div>
+        <button type="submit" style="margin-top:0">Find my cases</button>
+      </div>
+      <div class="msg" id="footprintMsg"></div>
+    </form>
+    <div id="footprintResults"></div>
+    <p class="note">Each search bills <strong>your</strong> PACER account $0.10 per page of
+      results, with no cap; a name search usually returns one page. The search runs only
+      when you press the button — never on its own. Rows badged “New since your last check”
+      are cases this panel has not shown you before.</p>
+  </section>
+
   <!-- Deadline calculator -->
   <section class="panel wide" id="calcPanel">
     <h2>Deadline calculator <span class="sub">Federal Rule of Civil Procedure 6</span></h2>
@@ -357,6 +386,7 @@ const demoData = {
   filinglog: [
     { date: '2026-12-15', court: 'TXWD', caseNumber: '5:26-cv-01861', title: 'Joint stipulation of dismissal', notes: 'Sample entry (demo mode)' },
   ],
+  footprint: { lastName: '', firstName: '', seen: [] },
   opinions: [
     { date: '2026-12-07', title: 'Clark v. Chuy’s Opco, Inc.', cite: '5:26-cv-01820, TXWD',
       judge: 'Judge Fred Biery', summary: 'Order adopting report and recommendation on motion to remand; other personal injury (removed).',
@@ -479,17 +509,25 @@ function renderOpinions(rows) {
 })();
 
 let lastSearchRows = [];
-function renderSearchResults(rows) {
-  lastSearchRows = rows || [];
-  document.getElementById('searchResults').innerHTML = rows && rows.length
+/* Renders PCL result rows with their Watch and RECAP buttons. The
+   main search panel uses the default container; the Your cases
+   panel passes its own container and, on a re-check, a `fresh` set
+   of case numbers to badge as new since the last check. Button
+   wiring is scoped to the container so two result tables on the
+   page never cross-wire. */
+function renderSearchResults(rows, container, fresh) {
+  const box = container || document.getElementById('searchResults');
+  const list = rows || [];
+  if (box.id === 'searchResults') lastSearchRows = list;
+  box.innerHTML = list.length
     ? '<table><tr><th>Case</th><th>Court</th><th>Filed</th><th>Status</th><th></th></tr>' +
-      rows.map((r, i) => `<tr><td><strong>${esc(r.title)}</strong><br>${esc(r.caseNumber)}</td><td>${esc(r.court)}</td><td>${esc(r.filed)}</td><td>${esc(r.status)}</td><td><button class="ghost" data-watch="${i}">Watch</button> <button class="ghost" data-recap-result="${i}" title="Search this case in the RECAP archive on CourtListener">RECAP search ↗</button></td></tr>`).join('') + '</table>'
+      list.map((r, i) => `<tr><td><strong>${esc(r.title)}</strong><br>${esc(r.caseNumber)}${fresh && fresh.has(r.caseNumber) ? '<span class="badge new">New since your last check</span>' : ''}</td><td>${esc(r.court)}</td><td>${esc(r.filed)}</td><td>${esc(r.status)}</td><td><button class="ghost" data-watch="${i}">Watch</button> <button class="ghost" data-recap-result="${i}" title="Search this case in the RECAP archive on CourtListener">RECAP search ↗</button></td></tr>`).join('') + '</table>'
     : '<p class="empty">No matches.</p>';
-  document.querySelectorAll('[data-recap-result]').forEach(b => b.addEventListener('click', () => {
-    window.open(recapUrl(lastSearchRows[+b.dataset.recapResult].caseNumber), '_blank');
+  box.querySelectorAll('[data-recap-result]').forEach(b => b.addEventListener('click', () => {
+    window.open(recapUrl(list[+b.dataset.recapResult].caseNumber), '_blank');
   }));
-  document.querySelectorAll('[data-watch]').forEach(b => b.addEventListener('click', async () => {
-    const r = lastSearchRows[+b.dataset.watch];
+  box.querySelectorAll('[data-watch]').forEach(b => b.addEventListener('click', async () => {
+    const r = list[+b.dataset.watch];
     const entry = { court: (r.court || '').toUpperCase(), caseNumber: r.caseNumber, title: r.title };
     if (DEMO) { demoData.watchlist.push({ ...entry, status: r.status || 'Open', lastLook: '—', changed: false }); renderWatchlist(demoData.watchlist); b.textContent = 'Watching ✓'; return; }
     try {
@@ -565,10 +603,14 @@ function renderCourtDoors() {
   renderCourtDoors();
 })();
 
-let lastCases = null, lastDeadlines = null;
+let lastCases = null, lastDeadlines = null, footprintNew = null;
 function renderAttention() {
-  if (!lastCases && !lastDeadlines) return;
+  if (!lastCases && !lastDeadlines && footprintNew === null) return;
   const items = [];
+  if (footprintNew) {
+    items.push('<strong>' + footprintNew + (footprintNew === 1 ? ' new case matches' : ' new cases match') +
+      ' your name</strong> — review ' + (footprintNew === 1 ? 'it' : 'them') + ' under Your cases');
+  }
   for (const c of (lastCases || [])) {
     if (c.changed) items.push('<strong>Changed since your last look:</strong> ' + esc(c.title) + ' (' + esc(c.caseNumber) + ')');
   }
@@ -590,8 +632,17 @@ async function loadDeadlines() { lastDeadlines = DEMO ? demoData.deadlines : (aw
 async function loadOpinions()  { renderOpinions(DEMO ? demoData.opinions : (await api('/api/opinions')).opinions); }
 async function loadFilingLog() { renderFilingLog(DEMO ? demoData.filinglog : (await api('/api/filinglog')).entries); }
 
+let footprintState = null;
+async function loadFootprint() {
+  footprintState = DEMO ? demoData.footprint : (await api('/api/footprint')).footprint;
+  if (footprintState) {
+    document.getElementById('fpLast').value = footprintState.lastName || '';
+    document.getElementById('fpFirst').value = footprintState.firstName || '';
+  }
+}
+
 async function loadAll() {
-  for (const fn of [loadFees, loadWatchlist, loadDeadlines, loadOpinions, loadFilingLog]) {
+  for (const fn of [loadFees, loadWatchlist, loadDeadlines, loadOpinions, loadFilingLog, loadFootprint]) {
     try { await fn(); } catch (e) { /* panel stays empty until sign-in */ }
   }
 }
@@ -616,6 +667,7 @@ async function refreshSession() {
     document.getElementById('deadlineList').innerHTML = '<p class="empty">Sign in to see your deadlines.</p>';
     document.getElementById('opinionList').innerHTML = '<p class="empty">Sign in to see the opinions stream.</p>';
     document.getElementById('filingList').innerHTML = '<p class="empty">Sign in to see your filing log.</p>';
+    document.getElementById('footprintResults').innerHTML = '<p class="empty">Sign in to find cases under your name.</p>';
     document.getElementById('feeLog').innerHTML = '<p class="empty">Sign in to see your charges.</p>';
     document.getElementById('feeHeadroom').textContent = '';
   }
@@ -886,6 +938,43 @@ document.getElementById('searchForm').addEventListener('submit', async e => {
       : (await api('/api/search', { method: 'POST', body: JSON.stringify({ type: searchType.value, query: searchQuery.value }) })).results;
     renderSearchResults(rows); msg.textContent = '';
     if (!DEMO) loadFees();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = 'Search failed: ' + err.message; }
+});
+
+/* Your cases: a party search on the user's own name, run only on
+   the button click (it bills their PACER account). Rows the panel
+   has never shown are badged as new, then every returned case
+   number joins the stored `seen` list for the next check. */
+document.getElementById('footprintForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const msg = document.getElementById('footprintMsg');
+  const lastName = document.getElementById('fpLast').value.trim();
+  const firstName = document.getElementById('fpFirst').value.trim();
+  if (!lastName) return;
+  msg.className = 'msg'; msg.textContent = 'Searching the Case Locator…';
+  try {
+    const query = (lastName + ' ' + firstName).trim();
+    const rows = DEMO ? demoData.searchResults
+      : (await api('/api/search', { method: 'POST', body: JSON.stringify({ type: 'party', query }) })).results || [];
+    const seenBefore = new Set((footprintState && footprintState.seen) || []);
+    const fresh = new Set(rows.map(r => r.caseNumber).filter(n => n && !seenBefore.has(n)));
+    renderSearchResults(rows, document.getElementById('footprintResults'), fresh);
+    const seenNow = [...new Set([...seenBefore, ...rows.map(r => r.caseNumber).filter(Boolean)])];
+    footprintNew = fresh.size;
+    if (DEMO) {
+      demoData.footprint = { lastName, firstName, seen: seenNow };
+      footprintState = demoData.footprint;
+    } else {
+      const saved = await api('/api/footprint', { method: 'POST', body: JSON.stringify({ lastName, firstName, seen: seenNow }) });
+      footprintState = saved.footprint;
+      loadFees();
+    }
+    renderAttention();
+    msg.className = 'msg ok';
+    msg.textContent = rows.length
+      ? 'Found ' + rows.length + (rows.length === 1 ? ' case' : ' cases') +
+        (fresh.size ? ' — ' + fresh.size + ' new since your last check.' : ' — nothing new since your last check.')
+      : 'No cases under that name.';
   } catch (err) { msg.className = 'msg err'; msg.textContent = 'Search failed: ' + err.message; }
 });
 
